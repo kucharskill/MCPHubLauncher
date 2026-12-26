@@ -206,7 +206,7 @@ impl Hub {
         Ok(())
     }
 
-    // The short-lived launcher holds the election lock even when the original stdio client exits.
+    // The short-lived launcher holds the election lock even when the original HTTP launcher exits.
     pub async fn launch(&self) -> Result<(), String> {
         let lock = lock_file(&self.profile.dir, "hub.lock").map_err(|e| e.to_string())?;
         match lock.try_lock() {

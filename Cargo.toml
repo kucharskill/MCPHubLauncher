@@ -2,7 +2,7 @@
 name = "mcphub-stdio"
 version = "0.1.0"
 edition = "2024"
-description = "Local MCPHub launcher and stdio adapter"
+description = "Local MCPHub launcher and Streamable HTTP gateway"
 license = "MIT"
 repository = "https://github.com/kucharskill/MCPHubSTDIO"
 
@@ -12,11 +12,11 @@ async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
-rmcp = { version = "3.12.1", default-features = false, features = ["base64", "client", "server", "transport-io", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["base64", "client", "server", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
-tokio = { version = "1", features = ["rt", "macros", "process", "io-std", "io-util", "sync", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "process", "io-util", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]

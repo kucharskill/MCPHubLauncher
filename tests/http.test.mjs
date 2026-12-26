@@ -6,7 +6,6 @@ import { once } from 'node:events';
 import { mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -45,73 +44,62 @@ async function eventually(check, limit = 5000) {
   assert.fail('Timed out waiting for fixture state');
 }
 
-function client(dir, port, overrides = {}, base = { ...env, MCPHUB_STDIO_LOG: 'summary' }, httpPort) {
-  const args = ['--profile-dir', dir, '--port', String(port)];
-  if (httpPort) args.push('--http-port', String(httpPort));
-  const child = spawn(binary, args, { env: { ...base, TEMP: dir, TMP: dir, TMPDIR: dir, ...overrides }, windowsHide: true });
-  const pending = new Map();
-  let sequence = 0;
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-  child.stdin.on('error', () => {});
-  createInterface({ input: child.stdout }).on('line', line => {
-    const response = JSON.parse(line);
-    pending.get(response.id)?.(response);
-  });
-  const send = (method, params, id) => {
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params, id }) + '\n');
-  };
-  let version = modern;
-  const request = (method, params = {}, limit = 15000) => {
-    const id = ++sequence;
-    return new Promise((ok, fail) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        fail(new Error(`No response to ${method}. ${stderr}`));
-      }, limit);
-      pending.set(id, response => {
-        clearTimeout(timer);
-        pending.delete(id);
-        if (response.error) fail(new Error(JSON.stringify(response.error)));
-        else ok(response.result);
-      });
-      if (version === modern) params = {
-        ...params,
-        _meta: {
-          'io.modelcontextprotocol/protocolVersion': modern,
-          'io.modelcontextprotocol/clientInfo': info,
-          'io.modelcontextprotocol/clientCapabilities': {},
-        },
-      };
-      send(method, params, id);
+function client(dir, port, overrides = {}, base = { ...env, MCPHUB_STDIO_LOG: 'summary' }, shared) {
+  const listener = shared ?? httpClient(dir, port, port, { ...base, ...overrides });
+  const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+  let url, version, sequence = 0;
+
+  async function request(method, params = {}, limit = 15000) {
+    const extra = {};
+    if (version === modern) {
+      extra['mcp-protocol-version'] = modern;
+      extra['mcp-method'] = method;
+      if (params.name) extra['mcp-name'] = params.name;
+      params = { ...params, _meta: {
+        'io.modelcontextprotocol/protocolVersion': modern,
+        'io.modelcontextprotocol/clientInfo': info,
+        'io.modelcontextprotocol/clientCapabilities': {},
+      } };
+    }
+    const notification = method.startsWith('notifications/');
+    const body = JSON.stringify({ jsonrpc: '2.0', method, params, id: notification ? undefined : ++sequence });
+    const response = await fetch(url, {
+      method: 'POST', headers: { ...headers, ...extra }, body, signal: AbortSignal.timeout(limit),
     });
-  };
+    if (!response.ok) assert.fail(method + ' HTTP ' + response.status + ' ' + await response.text());
+    if (notification) return;
+    if (method === 'initialize') {
+      headers['mcp-session-id'] = response.headers.get('mcp-session-id');
+      headers['mcp-protocol-version'] = version;
+    }
+    const reply = await rpc(response);
+    if (reply.error) throw new Error(JSON.stringify(reply.error));
+    return reply.result;
+  }
+
   return {
     request,
-    cancelLast() { send("notifications/cancelled", {requestId:sequence}); },
     async open(protocol = modern) {
       version = protocol;
-      if (protocol === modern) {
-        const reply = await request('server/discover');
-        assert.ok(reply.supportedVersions.includes(modern));
+      url = 'http://127.0.0.1:' + (await listener.ready()).port + '/mcp';
+      headers.authorization = 'Bearer ' + JSON.parse(await readFile(join(dir, 'http-token.json'), 'utf8'));
+      if (version === modern) {
+        assert.ok((await request('server/discover')).supportedVersions.includes(modern));
       } else {
         const reply = await request('initialize', { protocolVersion: legacy, capabilities: {}, clientInfo: info });
         assert.equal(reply.protocolVersion, legacy);
-        send('notifications/initialized');
+        await request('notifications/initialized');
       }
     },
     call(name, args = {}, limit) {
       return request('tools/call', { name, arguments: args }, limit);
     },
-    async close(verify = false) {
-      if (child.exitCode !== null) return;
-      child.stdin.end();
-      const timer = setTimeout(() => child.kill(), 3000);
-      try {
-        const [code] = await once(child, 'exit');
-        if (verify) assert.equal(code, 0, stderr);
-      } finally {
-        clearTimeout(timer);
+    async close() {
+      if (!shared) return listener.close();
+      if (headers['mcp-session-id']) {
+        const response = await fetch(url, { method: 'DELETE', headers });
+        assert.ok(response.ok);
+        delete headers['mcp-session-id'];
       }
     },
   };
@@ -236,7 +224,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.ok(page.full && page.nextBefore);
     assert.doesNotMatch(JSON.stringify(page), /FIXTURE_TOKEN|never-log-fixture/);
     assert.equal(page.events[0].tool,'get_tools');
-    assert.ok(page.events[0].responseBytes>0);
+    assert.equal(page.events[0].event,'response');
     assert.equal(page.events[0].id,page.events[1].id);
     assert.ok(page.folder.startsWith(dir));
     const older=await readLogs({before:page.nextBefore});
@@ -291,10 +279,10 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.deepEqual(registration.config.headers, headers);
     const recorded = await readFile(join(page.folder,page.events[0].file.replace('.jsonl','.trace.jsonl')),'utf8');
     assert.doesNotMatch(recorded, /never-log-header/);
-    assert.equal(existsSync(join(dir,'usage.json')),false);
-    await c.close(true);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,'usage.json'),'utf8')),{});
+    await c.close();
 
-    assert.equal(existsSync(join(dir,'usage.json')),false);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,'usage.json'),'utf8')),{});
     state = 'cold';
     replacement = client(dir, port, { MCPHUB_STDIO_REPLY_TIMEOUT_MS: '300' });
     await replacement.open(legacy);
@@ -401,7 +389,8 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.match(missing.content[0].text, /echo.unknown/);
     assert.match(brief.content[0].text,/echo.second[\s\S]*echo.other/);
     assert.match((await replacement.call('get_tools')).content[0].text,/echo[\s\S]*catalog_only/);
-    await replacement.close(true);
+    await eventually(async()=>JSON.parse(await readFile(join(dir,'usage.json'),'utf8')).echo,70000);
+    await replacement.close();
     assert.deepEqual(JSON.parse(await readFile(join(dir,'usage.json'),'utf8')),{echo:{score:1,tools:{second:1}}});
     const disabled = client(dir, port, { MCPHUB_STDIO_LOG: 'off' });
     try {
@@ -410,7 +399,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
       const status = JSON.parse((await disabled.call('logs')).content[0].text);
       assert.ok(!status.enabled && !status.full);
     } finally {
-      await disabled.close(true);
+      await disabled.close();
     }
   } finally {
     releaseList?.();
@@ -448,9 +437,10 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
   const preferred = await listen(reserved);
   let port;
   const limits = { DEFAULT_REQUEST_TIMEOUT: '3000' };
-  const a = client(dir, preferred, limits);
-  const b = client(dir, preferred, limits);
-  let pid, http;
+  const http = httpClient(dir,preferred,preferred,{...env,...limits,MCPHUB_STDIO_LOG:'summary'});
+  const a=client(dir,preferred,{},env,http);
+  const b=client(dir,preferred,{},env,http);
+  let pid;
   try {
     await Promise.all([a.open(), b.open(legacy)]);
     assert.deepEqual((await a.request('tools/list')).tools.map(tool => tool.name), starterTools);
@@ -472,7 +462,7 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     assert.equal(settings.mcpServers.echo.instructions, 'Use echo once.');
     assert.equal(settings.bearerKeys[0].tokenHash, createHash('sha256').update(creds.token).digest('hex'));
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/servers`)).status, 401);
-    await a.close(true);
+    await a.close();
 
     const catalog = await b.call('get_tools', { tools: ['echo.echo'] });
     assert.equal(catalog.isError, false, JSON.stringify(catalog));
@@ -482,8 +472,7 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     const result = await b.call('call', { tool: name, arguments: { text: 'alive' } });
     assert.equal(result.isError ?? false, false, JSON.stringify(result));
     assert.deepEqual(result.structuredContent, { echo: 'alive' });
-    assert.equal(existsSync(join(dir,'runtime.json')),false);
-    http = httpClient(dir,preferred);
+
     const owner = await http.ready();
     const bearer = JSON.parse(await readFile(join(dir, 'http-token.json'), 'utf8'));
     const httpEcho = await fetch('http://127.0.0.1:' + owner.port + '/mcp', {
@@ -557,9 +546,8 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     const removed = await b.call('delete_integration', { server: 'echo' });
     assert.equal(removed.structuredContent.status, 'removed', JSON.stringify(removed));
   } finally {
-    await http?.close();
-    await a.close();
-    await b.close();
+    await Promise.allSettled([a.close(),b.close()]);
+    await http.close();
     // Let MCPHub finish its asynchronous child cleanup before taskkill walks the tree.
     await delay(1000);
     reserved.close();
@@ -574,9 +562,9 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     }
   }
 });
-function httpClient(dir, port, preferred = 31322) {
-  const child = spawn(binary, ['--http-only', '--port', String(port), '--profile-dir', dir, '--http-port', String(preferred)], {
-    env: { ...env, TEMP: dir, TMP: dir, TMPDIR: dir, MCPHUB_STDIO_LOG: 'off' },
+function httpClient(dir, port, preferred = 31322, environment = {...env,MCPHUB_STDIO_LOG:'off'}) {
+  const child = spawn(binary, ['--port', String(port), '--profile-dir', dir, '--http-port', String(preferred)], {
+    env: { ...environment, TEMP: dir, TMP: dir, TMPDIR: dir },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   let log = '', output = '';
@@ -599,7 +587,7 @@ function httpClient(dir, port, preferred = 31322) {
   };
 }
 
-test('independent stdio and singleton HTTP, live logs and preferred port', async () => {
+test('default singleton HTTP, live logs and preferred port', async () => {
   const dir = await profile();
   const handles = [];
   const backend = createServer(async (req, res) => {
@@ -618,13 +606,8 @@ test('independent stdio and singleton HTTP, live logs and preferred port', async
   const blocker = createServer((req,res)=>res.end('occupied'));
   const preferred = await listen(blocker);
   const read = async file => JSON.parse(await readFile(join(dir,file+'.json'),'utf8'));
-  const a = client(dir,port,{},undefined,preferred);
   let http, duplicate;
   try {
-    await a.open();
-    await a.request('tools/list');
-    assert.equal(existsSync(join(dir,'runtime.json')),false);
-    assert.equal(existsSync(join(dir,'http-token.json')),false);
     http=httpClient(dir,port,preferred);
     const first=await http.ready();
     assert.notEqual(first.port,preferred);
@@ -677,7 +660,6 @@ test('independent stdio and singleton HTTP, live logs and preferred port', async
     assert.deepEqual(await read('runtime'),first);
     assert.equal((await fetch(url.replace('/mcp','/wake'),{method:'POST',headers})).status,404);
     await new Promise(resolve=>blocker.close(resolve));
-    await a.close(true);
     const meta={_meta:{'io.modelcontextprotocol/protocolVersion':modern,'io.modelcontextprotocol/clientInfo':info,'io.modelcontextprotocol/clientCapabilities':{}}};
     const modernHeaders={'mcp-protocol-version':modern};
     const discovery=await post('server/discover',meta,{...modernHeaders,'mcp-method':'server/discover'});
@@ -779,7 +761,6 @@ test('independent stdio and singleton HTTP, live logs and preferred port', async
   } finally {
     await duplicate?.close();
     await http?.close();
-    await a.close();
     backend.close(); blocker.close();
   }
 });

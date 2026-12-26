@@ -1,6 +1,6 @@
 # MCPHubSTDIO
 
-Connect stdio and Streamable HTTP clients to one shared, local [MCPHub](https://github.com/samanhappy/mcphub). The Rust starter handles MCP 2026-07-28 discovery, legacy initialization and ping, and `tools/list` locally. Discovery lists the available integration prefixes.
+Connect Streamable HTTP clients to one shared, local [MCPHub](https://github.com/samanhappy/mcphub). The Rust starter handles MCP 2026-07-28 discovery, legacy initialization and ping, and `tools/list` locally. Discovery lists the available integration prefixes.
 
 Each Windows user gets a local profile. The first starter launches MCPHub through `npx`, and later starters use the running instance. MCPHub talks to backend servers and can keep stdio backends idle between calls. It uses JSON settings and listens only on loopback.
 
@@ -18,25 +18,17 @@ For local builds, place `mcphub-stdio.json` beside the executable with `{"update
 
 MCPHub resolves its latest npm version whenever the shared hub starts.
 
-In Codex, point one stdio MCP entry at the installed executable under your Windows profile.
-
-```toml
-[mcp_servers.mcphub]
-command = 'C:\Users\you\AppData\Local\Programs\MCPHubSTDIO\mcphub-stdio.exe'
-tool_timeout_sec = 7500
-```
-
 ## Local HTTP
 
-The launcher uses stdio by default. To serve Streamable HTTP, start a separate instance and leave it running. Both modes share the same local MCPHub.
+Start the launcher before connecting a client. Streamable HTTP is the only client transport. Existing stdio backends still run through MCPHub.
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\MCPHubSTDIO\mcphub-stdio.exe" --http-only
+& "$env:LOCALAPPDATA\Programs\MCPHubSTDIO\mcphub-stdio.exe"
 ```
 
-Use the printed URL (normally `http://127.0.0.1:31322/mcp`) and the single line on stdout as your bearer token. The URL and logs go to stderr. Keep stdout and terminal history private. The token grants the same tool and administration access as stdio. The endpoint rejects requests with an Origin header. Check that `tools/list` includes `get_tools`.
+Use the printed URL (normally `http://127.0.0.1:31322/mcp`) and the single line on stdout as your bearer token. The URL and logs go to stderr. Keep stdout and terminal history private. The token grants tool and administration access. The endpoint rejects requests with an Origin header. Check that `tools/list` includes `get_tools`.
 
-Only one HTTP server runs per profile. A second `--http-only` invocation reads the same token from `%LOCALAPPDATA%\MCPHubSTDIO\http-token.json`, prints it to stdout, reports the PID and URL on stderr, and exits with code 0. Closing the server leaves stdio clients running. To restart HTTP, run the command again.
+Only one HTTP server runs per profile. A second invocation reads the same token from `%LOCALAPPDATA%\MCPHubSTDIO\http-token.json`, prints it to stdout, reports the PID and URL on stderr, and exits with code 0. To restart HTTP, run the command again.
 
 Use `--http-port` to choose a preferred port. Each start tries that port first, then a free port if necessary. The launcher writes its PID and port to `runtime.json`. The file can outlive the process. Verify the listener before sending credentials and update clients with a fixed URL if the port changes.
 
@@ -44,7 +36,7 @@ In an interactive terminal, the HTTP dashboard fills the window and resizes with
 
 The HTTP console groups calls and connection events by most recent activity. It shows successes, errors, active calls and response times since startup. Counters stay in memory. Every 30 seconds, Windows reports working sets for launchers with the same executable name, this profile's MCPHub and its descendants. An asterisk marks a partial memory total.
 
-Redirect stderr to keep a plain text log with UTC timestamps. Match each tool's `BEGIN` line to its `OK` or `ERROR` line by number. The log omits payloads and traffic from other launchers.
+Redirect stderr to keep a plain text log with UTC timestamps. Match each tool's `BEGIN` line to its `OK` or `ERROR` line by number. The log omits request and response payloads.
 
 ## Tool timeouts
 
@@ -64,23 +56,23 @@ To override these defaults, set values from 1 to 2,147,483,647 in whole millisec
 
 Changing only `options.timeout` or `options.maxTotalTimeout` preserves the cached catalog. When a refresh takes more than 300 ms, it can return that snapshot as `catalogSource: last_known` and update it when MCPHub replies. Tool calls use the live hub. On first use, fetching an uncached catalog waits for the hub. Startup may also prompt MCPHub to populate its own missing backend catalogs.
 
-The default profile is `%LOCALAPPDATA%\MCPHubSTDIO`, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, pass both `--profile-dir` and a free `--port`. The hub stays up when a client closes its stdio connection. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
+The default profile is `%LOCALAPPDATA%\MCPHubSTDIO`, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, pass both `--profile-dir` and a free `--port`. The internal hub stays up when the HTTP launcher stops. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
 
 Register a trusted server with `add_integration({"server":"echo","config":{"type":"stdio","command":"node","args":["C:/tools/echo.mjs"],"startOnDemand":true}})`. The launcher verifies enabled servers and returns the live tool count. Use `get_integration({"server":"echo"})` to read the status and configuration, then pass the complete native configuration to `edit_integration`. Keep MCPHub's `hiddenValues` for unchanged secrets. Clients can run commands and access sensitive settings. Only connect trusted clients.
 
-The startup summary and integration lists rank frequently used integrations first. Each integration ranks its own tools independently. Only successful backend calls earn points. Scores shrink proportionally at a size-dependent threshold and are saved to `usage.json` every minute when changed and on normal exit. Explicit tool selections keep the order you request.
+The startup summary and integration lists rank frequently used integrations first. Each integration ranks its own tools independently. Only successful backend calls earn points. Scores shrink proportionally at a size-dependent threshold and are saved to `usage.json` every minute when changed and on normal exit. A missing or invalid usage file starts with empty rankings. Explicit tool selections keep the order you request.
 
 ## Diagnostics
 
 Call `logs({})` for the profile's log folder and the 10 latest events across launcher processes. Use `logs({"hours":24,"limit":100})` for the last day. Filter by exact integration with `logs({"prefix":"echo"})` or by command with `logs({"tool":"echo.echo"})`. The launcher searches summary files in the profile log folder and its subfolders. Pass `nextBefore` as `before` with the same time range to read older events.
 
-By default, each launcher writes JSONL summaries and full traces under `%TEMP%\mcphub-stdio\logs\<profile hash>`. Traces include environment variables and MCP messages and may contain private data or secrets despite field masking. Set `MCPHUB_STDIO_LOG=summary` to record only summaries or `MCPHUB_STDIO_LOG=off` to disable recording. Delete traces after troubleshooting.
+By default, each launcher writes JSONL summaries and full traces under `%TEMP%\mcphub-stdio\logs\<profile hash>`. Traces include startup environment variables and routing metadata and may contain private data or secrets despite field masking. Set `MCPHUB_STDIO_LOG=summary` to record only summaries or `MCPHUB_STDIO_LOG=off` to disable recording. Delete traces after troubleshooting.
 
 ## Build
 
 ```powershell
 cargo build --release --locked
-node --test tests/stdio.test.mjs
+node --test tests/http.test.mjs
 ```
 
 Set `HUB_TEST_LIVE=1` to also test the real MCPHub npm package and a fixture stdio backend. GitHub Actions publishes the tested Windows EXE as a release asset after a successful push to `main`.

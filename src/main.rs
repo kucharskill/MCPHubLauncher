@@ -13,10 +13,7 @@ mod usage;
 
 use hub::Hub;
 use profile::Profile;
-use rmcp::ServiceExt;
 use std::{env, io, path::PathBuf};
-use tools::Gateway;
-use uuid::Uuid;
 
 #[derive(Default)]
 struct Options {
@@ -24,7 +21,6 @@ struct Options {
     port: Option<u16>,
     launch_hub: bool,
     restart_hub: bool,
-    http_only: bool,
     http_port: Option<u16>,
 }
 
@@ -35,7 +31,7 @@ fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
         match arg.to_str() {
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: mcphub-stdio [--profile-dir PATH] [--port PORT] [--http-port PORT] [--http-only | --restart-hub]\n--restart-hub interrupts all MCP operations and clears tool catalogs."
+                    "Usage: mcphub-stdio [--profile-dir PATH] [--port PORT] [--http-port PORT] [--restart-hub]\n--restart-hub interrupts all MCP operations and clears tool catalogs."
                 );
                 return Ok(None);
             }
@@ -50,7 +46,8 @@ fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
                 options.profile_dir =
                     Some(args.next().ok_or("--profile-dir requires a path")?.into())
             }
-            Some("--http-only") => options.http_only = true,
+            // Existing scheduled commands may still pass the old flag.
+            Some("--http-only") => {}
             Some("--port" | "--http-port") => {
                 let port = args
                     .next()
@@ -68,9 +65,7 @@ fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
             _ => return Err("Unknown argument. See --help.".into()),
         }
     }
-    if options.restart_hub
-        && (options.launch_hub || options.http_only || options.http_port.is_some())
-    {
+    if options.restart_hub && (options.launch_hub || options.http_port.is_some()) {
         return Err("--restart-hub cannot be combined with server modes".into());
     }
     Ok(Some(options))
@@ -113,19 +108,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         hub.launch().await.map_err(io::Error::other)?;
         return Ok(());
     }
-    let listener = if options.http_only {
-        let Some(listener) = http::bind(&hub, options.http_port.unwrap_or(31322))? else {
-            return Ok(());
-        };
-        Some(listener)
-    } else {
-        None
+    let Some(listener) = http::bind(&hub, options.http_port.unwrap_or(31322))? else {
+        return Ok(());
     };
     #[cfg(windows)]
     let _update = update::start();
     diagnostics::start(&hub.profile.dir);
-    let usage = hub.usage.clone();
-    usage.start();
+    hub.usage.start();
     let background = hub.clone();
     tokio::spawn(async move {
         if let Err(error) = background.ready().await {
@@ -136,29 +125,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    if let Some(listener) = listener {
-        let result = listener.serve(hub).await;
-        usage.flush();
-        return Ok(result?);
-    }
-    let gateway = Gateway {
-        hub,
-        session: Uuid::new_v4(),
-    };
-    let io = rmcp::transport::async_rw::AsyncRwTransport::new_server(
-        tokio::io::stdin(),
-        tokio::io::stdout(),
-    );
-    if env::var("MCPHUB_STDIO_LOG").as_deref() == Ok("off") {
-        gateway.serve(io).await?.waiting().await?;
-    } else {
-        gateway
-            .serve(diagnostics::Logged::new(io))
-            .await?
-            .waiting()
-            .await?;
-    }
-    usage.flush();
+    listener.serve(hub).await?;
     Ok(())
 }
 

@@ -1,21 +1,15 @@
 use jiff::Timestamp;
-use rmcp::model::JsonObject;
-use rmcp::{
-    RoleServer,
-    service::{RxJsonRpcMessage, TxJsonRpcMessage},
-    transport::Transport,
-};
+use rmcp::model::CallToolRequestParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     env,
     fs::{self, File},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::Instant,
 };
 
 static LOG: OnceLock<Log> = OnceLock::new();
@@ -238,23 +232,6 @@ fn recent(log: &Log, q: Query) -> Result<String, String> {
     Ok(json!({"folder":log.folder,"enabled":files.is_some(),"full":files.as_ref().is_some_and(|(_,t)|t.is_some()),"events":rows.into_values().rev().collect::<Vec<_>>(),"nextBefore":next}).to_string())
 }
 
-#[derive(Default)]
-struct ByteCount(usize);
-impl Write for ByteCount {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-fn size(message: &impl serde::Serialize) -> usize {
-    let mut n = ByteCount::default();
-    let _ = serde_json::to_writer(&mut n, message);
-    n.0
-}
-
 impl Query {
     fn matches(&self, row: &Value) -> bool {
         fn strings(v: &Value) -> impl Iterator<Item = &str> {
@@ -274,98 +251,16 @@ impl Query {
             })
     }
 }
-pub struct Logged<T>(T, HashMap<String, (Instant, String, JsonObject)>);
-impl<T> Logged<T> {
-    pub fn new(inner: T) -> Self {
-        Self(inner, HashMap::new())
-    }
-}
 
-impl<T: Transport<RoleServer>> Transport<RoleServer> for Logged<T> {
-    type Error = T::Error;
-    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
-        let message = self.0.receive().await?;
-        if let Ok(v) = serde_json::to_value(&message) {
-            let id = &v["id"];
-            let method = &v["method"];
-            let args = &v["params"]["arguments"];
-            let name = v.pointer("/params/name").unwrap_or(method);
-            let label = if name == "call" {
-                args.get("tool").unwrap_or(name)
-            } else {
-                name
-            }
-            .as_str()
-            .unwrap_or("")
-            .to_owned();
-            let mut tags = JsonObject::new();
-            for field in ["prefix", "server", "tools"] {
-                if let Some(value) = args.get(field) {
-                    tags.insert(field.into(), value.clone());
-                }
-            }
-            if method.is_string() && !id.is_null() {
-                self.1.insert(
-                    id.to_string(),
-                    (Instant::now(), label.clone(), tags.clone()),
-                );
-            }
-            if method == "notifications/cancelled" {
-                self.1.remove(&v["params"]["requestId"].to_string());
-            }
-            if label != "logs" {
-                let mut row = json!({"event":if id.is_null(){"notification"}else{"request"},"id":id,"method":method,"tool":label,"requestBytes":size(&message)});
-                row.as_object_mut().unwrap().extend(tags);
-                event(row, || {
-                    if matches!(
-                        label.as_str(),
-                        "add_integration" | "edit_integration" | "get_integration"
-                    ) {
-                        Value::Null
-                    } else {
-                        v
-                    }
-                });
+// Record routing metadata only. Native server configs and tool payloads can contain secrets.
+pub fn request(id: u64, tool: &str, params: &CallToolRequestParams) {
+    let mut row = json!({"event":"request","id":id,"method":"tools/call","tool":tool});
+    if let Some(args) = &params.arguments {
+        for field in ["prefix", "server", "tools"] {
+            if let Some(value) = args.get(field) {
+                row[field] = value.clone();
             }
         }
-        Some(message)
     }
-    fn send(
-        &mut self,
-        message: TxJsonRpcMessage<RoleServer>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        use rmcp::model::{JsonRpcMessage as Msg, ServerResult};
-        let (id, failed) = match &message {
-            Msg::Response(r) => (
-                Some(&r.id),
-                matches!(&r.result,ServerResult::CallToolResult(t) if t.is_error==Some(true)),
-            ),
-            Msg::Error(e) => (e.id.as_ref(), true),
-            _ => (None, false),
-        };
-        let pending = id.and_then(|id| self.1.remove(&json!(id).to_string()));
-        let label = pending.as_ref().map(|(_, label, _)| label.as_str());
-        if label != Some("logs") {
-            let mut row = json!({"event":if id.is_some()||failed{"response"}else{"outgoing"},
-                "id":id,"tool":label,"durationMs":pending.as_ref().map(|(t,_,_)|t.elapsed().as_millis()),
-                "responseBytes":size(&message),"isError":failed});
-            if let Some((_, _, tags)) = pending.as_ref() {
-                row.as_object_mut().unwrap().extend(tags.clone());
-            }
-            event(row, || {
-                if matches!(
-                    label,
-                    None | Some("get_integration" | "add_integration" | "edit_integration")
-                ) {
-                    Value::Null
-                } else {
-                    serde_json::to_value(&message).unwrap_or_default()
-                }
-            });
-        }
-        self.0.send(message)
-    }
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        self.0.close().await
-    }
+    record(row);
 }

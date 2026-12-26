@@ -1,4 +1,4 @@
-use crate::profile::{lock_file, read_json, write_json};
+use crate::profile::{read_json, write_json};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -47,7 +47,7 @@ impl Hit {
 #[derive(Default)]
 struct State {
     scores: Scores,
-    pending: Vec<Hit>,
+    dirty: bool,
     sizes: BTreeMap<String, (std::time::SystemTime, usize)>,
 }
 pub struct Usage {
@@ -57,13 +57,9 @@ pub struct Usage {
 
 impl Usage {
     pub fn open(dir: &Path) -> Self {
-        let scores = read_json(&dir.join("usage.json")).unwrap_or_default();
         Self {
             dir: dir.into(),
-            state: Mutex::new(State {
-                scores,
-                ..State::default()
-            }),
+            state: Mutex::default(),
         }
     }
     // Avoid decoding the same catalog on every call. Never wake a backend for statistics.
@@ -91,7 +87,7 @@ impl Usage {
         };
         let mut state = self.state.lock().unwrap();
         hit.apply(&mut state.scores);
-        state.pending.push(hit);
+        state.dirty = true;
     }
     pub fn sort<T>(&self, items: &mut [T], server: Option<&str>, name: impl Fn(&T) -> &str) {
         let state = self.state.lock().unwrap();
@@ -112,6 +108,7 @@ impl Usage {
         });
     }
     pub fn start(self: &Arc<Self>) {
+        self.load();
         let usage = self.clone();
         tokio::spawn(async move {
             loop {
@@ -126,28 +123,26 @@ impl Usage {
             eprintln!("Cannot save usage.json: {e}");
         }
     }
+    // Only the HTTP listener holding gateway.lock owns these scores.
+    fn load(&self) {
+        let mut state = self.state.lock().unwrap();
+        match read_json(&self.dir.join("usage.json")) {
+            Ok(scores) => state.scores = scores,
+            Err(_) => {
+                state.scores.clear();
+                state.dirty = true;
+                drop(state);
+                self.flush();
+            }
+        }
+    }
+
     fn save(&self) -> io::Result<()> {
         let mut state = self.state.lock().unwrap();
-        if state.pending.is_empty() {
-            return Ok(());
+        if state.dirty {
+            write_json(&self.dir.join("usage.json"), &state.scores)?;
+            state.dirty = false;
         }
-        // Replay only this process's successes on top of the latest shared snapshot.
-        let lock = lock_file(&self.dir, "usage.lock")?;
-        lock.lock()?;
-        let path = self.dir.join("usage.json");
-        let mut scores = match read_json::<Scores>(&path) {
-            Ok(scores) => scores,
-            Err(e) if e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::Other => {
-                Scores::new()
-            }
-            Err(e) => return Err(e),
-        };
-        for hit in &state.pending {
-            hit.apply(&mut scores);
-        }
-        write_json(&path, &scores)?;
-        state.scores = scores;
-        state.pending.clear();
         Ok(())
     }
 }
@@ -183,21 +178,25 @@ mod tests {
         assert_eq!((s["a"].score, s["a"].tools["x"]), (44, 26));
     }
     #[test]
-    fn two_writers() {
+    fn regenerates_missing_or_invalid_scores_and_restores_rank() {
         let dir = Path::new(".tmp").join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&dir).unwrap();
-        let a = Usage::open(&dir);
-        let b = Usage::open(&dir);
-        for u in [&a, &b] {
-            u.record("z", "t", 2, 3);
-            u.save().unwrap();
+        let path = dir.join("usage.json");
+        for bad in [None, Some("{"), Some(r#"{"x":true}"#)] {
+            if let Some(text) = bad {
+                std::fs::write(&path, text).unwrap();
+            }
+            let usage = Usage::open(&dir);
+            usage.load();
+            assert!(read_json::<Scores>(&path).unwrap().is_empty());
+            usage.record("z", "t", 2, 3);
+            usage.save().unwrap();
+            let next = Usage::open(&dir);
+            next.load();
+            let mut names = ["b", "z", "a"];
+            next.sort(&mut names, None, |s| *s);
+            assert_eq!(names, ["z", "a", "b"]);
+            assert_eq!(next.state.lock().unwrap().scores["z"].tools["t"], 1);
         }
-        let c = Usage::open(&dir);
-        let mut names = ["b", "z", "a"];
-        c.sort(&mut names, None, |s| *s);
-        assert_eq!(names, ["z", "a", "b"]);
-        let state = c.state.lock().unwrap();
-        assert_eq!(state.scores["z"].score, 2);
-        assert_eq!(state.scores["z"].tools["t"], 2);
     }
 }

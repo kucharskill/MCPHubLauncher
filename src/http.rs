@@ -1,10 +1,10 @@
+mod handler;
 mod sessions;
 use crate::dashboard;
 
 use crate::{
     hub::Hub,
     profile::{lock_file, read_json, write_json},
-    tools::Gateway,
 };
 use axum::{
     Router,
@@ -12,31 +12,18 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
 };
-use rmcp::{
-    ErrorData, RoleServer, ServerHandler,
-    model::{
-        CallToolRequestParams, CallToolResponse, CancelledNotificationParam, DiscoverResult,
-        InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
-        ServerConfig,
-    },
-    service::{NotificationContext, RequestContext},
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-    },
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, TryLockError},
     io::{self, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Duration,
 };
 use tokio::net::TcpListener;
-use uuid::Uuid;
 
 #[derive(Serialize, Deserialize)]
 struct Owner {
@@ -113,8 +100,14 @@ pub fn bind(hub: &Hub, preferred: u16) -> io::Result<Option<Listener>> {
 
 impl Listener {
     pub async fn serve(self, hub: Hub) -> io::Result<()> {
-        let port = self.socket.local_addr()?.port();
-        let auth = self.auth;
+        let usage = hub.usage.clone();
+        let result = Self::run(self.socket, self.auth, hub).await;
+        usage.flush();
+        result
+    }
+
+    async fn run(socket: TcpListener, auth: String, hub: Hub) -> io::Result<()> {
+        let port = socket.local_addr()?.port();
         // An open SSE subscription can stay idle between tool calls for hours.
         // Keep the session until the client sends DELETE or the listener exits.
         let mut sessions = LocalSessionManager::default();
@@ -126,15 +119,7 @@ impl Listener {
         let monitor = hub.clone();
         let panel = hub.clone();
         let service = StreamableHttpService::new(
-            move || {
-                Ok(Logged(
-                    Gateway {
-                        hub: hub.clone(),
-                        session: Uuid::new_v4(),
-                    },
-                    store.clone(),
-                ))
-            },
+            move || Ok(handler::Handler::new(hub.clone(), store.clone())),
             Arc::new(sessions),
             config,
         );
@@ -213,7 +198,7 @@ impl Listener {
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
         });
-        let server = axum::serve(self.socket, app).into_future();
+        let server = axum::serve(socket, app).into_future();
         tokio::pin!(server);
         if let Some(exit) = exit {
             tokio::select! {result=&mut server=>return result,Ok(())=exit=>return Ok(())}
@@ -224,145 +209,4 @@ impl Listener {
 
 fn now() -> jiff::fmt::strtime::Display<'static> {
     jiff::Timestamp::now().strftime("%H:%M:%SZ")
-}
-
-struct Logged(Gateway, Arc<sessions::Store>);
-static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
-fn safe(name: &str) -> &str {
-    if name.len() <= 160
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
-    {
-        name
-    } else {
-        "?"
-    }
-}
-
-type Context = RequestContext<RoleServer>;
-impl ServerHandler for Logged {
-    fn get_info(&self) -> ServerConfig {
-        self.0.get_info()
-    }
-    async fn initialize(
-        &self,
-        params: InitializeRequestParams,
-        ctx: Context,
-    ) -> Result<InitializeResult, ErrorData> {
-        if !dashboard::active() {
-            eprintln!("{} initialize", now());
-        }
-        let op = dashboard::begin("initialize");
-        let result = self.0.initialize(params, ctx).await;
-        op.end(result.is_err());
-        result
-    }
-    async fn discover(&self, ctx: Context) -> Result<DiscoverResult, ErrorData> {
-        if !dashboard::active() {
-            eprintln!("{} server/discover", now());
-        }
-        let op = dashboard::begin("server/discover");
-        let result = self.0.discover(ctx).await;
-        op.end(result.is_err());
-        result
-    }
-    async fn ping(&self, ctx: Context) -> Result<(), ErrorData> {
-        if !dashboard::active() {
-            eprintln!("{} ping", now());
-        }
-        let op = dashboard::begin("ping");
-        let result = self.0.ping(ctx).await;
-        op.end(result.is_err());
-        result
-    }
-    async fn on_cancelled(
-        &self,
-        n: CancelledNotificationParam,
-        ctx: NotificationContext<RoleServer>,
-    ) {
-        if dashboard::active() {
-            dashboard::event("notifications/cancelled", false)
-        } else {
-            eprintln!("{} notifications/cancelled", now());
-        }
-        self.0.on_cancelled(n, ctx).await
-    }
-    async fn list_tools(
-        &self,
-        p: Option<PaginatedRequestParams>,
-        ctx: Context,
-    ) -> Result<ListToolsResult, ErrorData> {
-        if !dashboard::active() {
-            eprintln!("{} tools/list", now());
-        }
-        let op = dashboard::begin("tools/list");
-        let result = self.0.list_tools(p, ctx).await;
-        op.end(result.is_err());
-        result
-    }
-    async fn call_tool(
-        &self,
-        params: CallToolRequestParams,
-        context: Context,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let start = Instant::now();
-        let label = {
-            let name = params.name.as_ref();
-            let target = match name {
-                "call" => "tool",
-                "get_tools" => "prefix",
-                _ => "server",
-            };
-            let target = params
-                .arguments
-                .as_ref()
-                .and_then(|a| a.get(target))
-                .and_then(|v| v.as_str())
-                .map(safe)
-                .unwrap_or("");
-            format!("{} {}", safe(name), target).trim_end().to_owned()
-        };
-        let op = dashboard::begin(
-            label
-                .strip_prefix("call ")
-                .unwrap_or_else(|| safe(params.name.as_ref())),
-        );
-        if !dashboard::active() {
-            eprintln!("{} #{id} BEGIN {label}", now());
-        }
-        // Only session-based requests have an ID validated by rmcp. Reuse it
-        // as the upstream state handle, including after a session restore.
-        let session = context
-            .protocol_version()
-            .filter(|v| v.has_initialize())
-            .and_then(|_| context.extensions.get::<axum::http::request::Parts>())
-            .and_then(|p| p.headers.get("mcp-session-id"))
-            .and_then(|id| id.to_str().ok())
-            .and_then(|id| Uuid::parse_str(id).ok());
-        let gateway = Gateway {
-            hub: self.0.hub.clone(),
-            session: session.unwrap_or(self.0.session),
-        };
-        let result = gateway.call_tool(params, context).await;
-        if let Some(id) = session {
-            self.1.touch(&id.to_string()).await;
-        }
-        let state = match &result {
-            Err(_) => "ERROR",
-            Ok(CallToolResponse::Complete(r)) if r.is_error == Some(true) => "ERROR",
-            _ => "OK",
-        };
-        op.end(state == "ERROR");
-        if !dashboard::active() {
-            eprintln!(
-                "{} #{id} {state} {label} {}ms",
-                now(),
-                start.elapsed().as_millis()
-            );
-        }
-        result
-    }
 }

@@ -43,7 +43,7 @@ jobs:
           if ((& $env:HUB_BINARY --version) -ne "mcphub-stdio $env:MCPHUB_RELEASE_VERSION") { throw 'Incorrect release version.' }
           $env:HUB_TEST_LIVE = '1'
           Set-Location $installed
-          node --test --test-concurrency=1 "$project/tests/stdio.test.mjs"
+          node --test --test-concurrency=1 "$project/tests/http.test.mjs"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish executable
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
