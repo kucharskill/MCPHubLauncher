@@ -423,9 +423,11 @@ function hubPid(port) {
   return Number(output.match(pattern)?.[1]) || null;
 }
 
+// Allow 30 seconds beyond startup for the surrounding request.
+const startupRequestMs = 330_000;
 test('one real MCPHub survives the first client and administers a legacy stdio backend', {
   skip: process.env.HUB_TEST_LIVE !== '1',
-  timeout: 540000,
+  timeout: 3 * startupRequestMs + 180_000,
 }, async () => {
   const dir = await profile();
   let credentialLeak = false;
@@ -446,7 +448,7 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     assert.deepEqual((await a.request('tools/list')).tools.map(tool => tool.name), starterTools);
     assert.deepEqual((await b.request('tools/list')).tools.map(tool => tool.name), starterTools);
     const config = { type:'stdio', enabled:true, startOnDemand:true, description:'Legacy echo', instructions:'Use echo once.', env:{KEEP_ME:'original'}, command:process.execPath, args:[fileURLToPath(new URL('./fixture.mjs', import.meta.url))] };
-    const added = await a.call('add_integration', { server:'echo', config }, 150000);
+    const added = await a.call('add_integration', { server:'echo', config }, startupRequestMs);
     assert.equal(added.isError, false, JSON.stringify(added));
     assert.equal(added.structuredContent.liveTools, 1);
     const single = await a.call('get_tools', { tools: ['echo.echo'] });
@@ -516,9 +518,9 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
       const old = pid;
       assert.equal(hubPid(port),old);
       const restarted = mode==='mcp'
-        ? (await b.call('reload_integration',{all:true},150000)).structuredContent
+        ? (await b.call('reload_integration',{all:true},startupRequestMs)).structuredContent
         : JSON.parse(execFileSync(binary,['--profile-dir',dir,'--port',String(preferred),'--restart-hub'],{
-          env:{...env,TEMP:dir,TMP:dir,TMPDIR:dir},encoding:'utf8',windowsHide:true,timeout:150000
+          env:{...env,TEMP:dir,TMP:dir,TMPDIR:dir},encoding:'utf8',windowsHide:true,timeout:startupRequestMs
         }));
       port = JSON.parse(await readFile(join(dir,'hub-port.json'),'utf8'));
       pid = hubPid(port);

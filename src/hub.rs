@@ -29,7 +29,7 @@ pub fn timeout_ms(name: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
-const STARTUP: Duration = Duration::from_secs(120);
+const STARTUP: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
@@ -174,10 +174,10 @@ impl Hub {
                 launcher = None;
             }
         }
-        Err(
-            "MCPHub did not become ready in 120 seconds. See hub.log in the profile directory."
-                .into(),
-        )
+        Err(format!(
+            "MCPHub did not become ready in {} seconds. See hub.log in the profile directory.",
+            STARTUP.as_secs()
+        ))
     }
 
     fn spawn_launcher(&self) -> io::Result<Child> {
