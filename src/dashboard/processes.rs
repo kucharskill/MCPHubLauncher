@@ -93,7 +93,9 @@ pub(super) fn snapshot(hub: &crate::hub::Hub) -> io::Result<(usize, usize, Strin
             let pid = entry.th32ProcessID;
             if image.eq_ignore_ascii_case(&name) {
                 launchers.insert(pid);
-            } else if Some(pid) == owner && image.eq_ignore_ascii_case("node.exe") {
+            } else if Some(pid) == owner
+                && (image.eq_ignore_ascii_case("node.exe") || image.eq_ignore_ascii_case("bun.exe"))
+            {
                 tree.insert(pid);
             } else {
                 parents.push((pid, entry.th32ParentProcessID));

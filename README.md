@@ -1,34 +1,36 @@
-# MCPHubSTDIO
+# MCP Hub Launcher
 
-Connect Streamable HTTP clients to one shared, local [MCPHub](https://github.com/samanhappy/mcphub). The Rust starter handles MCP 2026-07-28 discovery, legacy initialization and ping, and `tools/list` locally. Discovery lists the available integration prefixes.
+Connect Streamable HTTP clients to one shared, local [MCPHub](https://github.com/samanhappy/mcphub). The Rust launcher handles MCP 2026-07-28 discovery, legacy initialization and ping, and `tools/list` locally. Discovery lists the available integration prefixes.
 
-Each Windows user gets a local profile. The first starter launches MCPHub through `npx`, and later starters use the running instance. MCPHub talks to backend servers and can keep stdio backends idle between calls. It uses JSON settings and listens only on loopback.
+Clients share one local MCPHub per profile. Both listeners use loopback.
 
 ## Install
 
-Install from PowerShell on Windows x64 with Node.js 22 or later and `npx` on PATH.
+On Windows x64, put chub with bunx or npx, Bun, or Node.js 22+ with npm on PATH. Install from PowerShell.
 
 ```powershell
-irm https://raw.githubusercontent.com/kucharskill/MCPHubSTDIO/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/kucharskill/MCPHubLauncher/main/install.ps1 | iex
 ```
 
-The installed starter checks GitHub Releases in the background at startup, at most once every 10 minutes per installation. It skips checks for the first 10 minutes after installation. New processes use the updated executable. Run the same command to update immediately or reinstall.
+Run the same command to reinstall. You can also download the [executable](https://github.com/kucharskill/MCPHubLauncher/releases/latest/download/mcphub-launcher.exe) into any writable folder.
 
-For local builds, place `mcphub-stdio.json` beside the executable with `{"updatePath":"C:/build/mcphub-stdio.exe"}`. Each startup checks that file instead of GitHub.
+Each HTTP server start checks for updates in the background. The launcher creates `mcphub-launcher.json` beside the executable with `updatePath` set to the public GitHub release API. No GitHub account is required. To use a local build, set `{"updatePath":"C:/build/mcphub-launcher.exe"}`. Both sources use SHA-256. A verified replacement takes effect on the next launch. Failed checks leave the current version running.
 
-MCPHub resolves its latest npm version whenever the shared hub starts.
+The launcher requests `@samanhappy/mcphub@latest` when starting MCPHub. It tries `chub bunx --bun --ignore-scripts`, `chub npx`, `bun x --bun --ignore-scripts`, then `npx.cmd`. An active hub keeps its version.
+
+To migrate, stop both processes first. Copy your profile to `data` beside the executable or pass its existing path with `--profile-dir`. Keep credentials and settings together. Check absolute paths in your integrations.
 
 ## Local HTTP
 
 Start the launcher before connecting a client. Streamable HTTP is the only client transport. Existing stdio backends still run through MCPHub.
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\MCPHubSTDIO\mcphub-stdio.exe"
+& "$env:LOCALAPPDATA\MCPHubLauncher\mcphub-launcher.exe"
 ```
 
 Use the printed URL (normally `http://127.0.0.1:31322/mcp`) and the single line on stdout as your bearer token. The URL and logs go to stderr. Keep stdout and terminal history private. The token grants tool and administration access. The endpoint rejects requests with an Origin header. Check that `tools/list` includes `get_tools`.
 
-Only one HTTP server runs per profile. A second invocation reads the same token from `%LOCALAPPDATA%\MCPHubSTDIO\http-token.json`, prints it to stdout, reports the PID and URL on stderr, and exits with code 0. To restart HTTP, run the command again.
+Only one HTTP server runs per profile. A second invocation reads the same token from `%LOCALAPPDATA%\MCPHubLauncher\data\http-token.json`, prints it to stdout, reports the PID and URL on stderr, and exits with code 0. To restart HTTP, run the command again.
 
 Use `--http-port` to choose a preferred port. Each start tries that port first, then a free port if necessary. The launcher writes its PID and port to `runtime.json`. The file can outlive the process. Verify the listener before sending credentials and update clients with a fixed URL if the port changes.
 
@@ -40,23 +42,23 @@ Redirect stderr to keep a plain text log with UTC timestamps. Match each tool's 
 
 ## Tool timeouts
 
-The starter waits up to 7,400 seconds for a tool reply. When it starts MCPHub, it sets a default of 7,200 seconds per backend request. Set the client timeout higher than both to allow time for startup.
+The launcher waits up to 7,400 seconds for a tool reply. When it starts MCPHub, it sets a default of 7,200 seconds per backend request. Set the client timeout higher than both to allow time for startup.
 
-To override these defaults, set values from 1 to 2,147,483,647 in whole milliseconds in the starter's environment. `MCPHUB_STDIO_REPLY_TIMEOUT_MS` applies to each new starter. `DEFAULT_REQUEST_TIMEOUT` takes effect when the shared hub next starts. An integration's `options.timeout` overrides the hub default. Idle shutdown and the starter's 120-second catalog timeout are separate.
+To override these defaults, set values from 1 to 2,147,483,647 in whole milliseconds in the launcher's environment. `MCPHUB_STDIO_REPLY_TIMEOUT_MS` applies to each new launcher. `DEFAULT_REQUEST_TIMEOUT` takes effect when the shared hub next starts. An integration's `options.timeout` overrides the hub default. Idle shutdown and the launcher's 120-second catalog timeout are separate.
 
 ## Use
 
 - `get_tools({})` lists enabled integration prefixes and descriptions from the local profile.
 - `get_tools({"prefix":"echo"})` lists tool names and descriptions. Use `get_tools({"prefix":["echo","notes"]})` for several integrations.
 - `get_tools({"tools":["echo.repeat","notes.search"]})` returns the selected definitions with input schemas in request order. Use a one-element array for a single tool.
-- `call({"tool":"echo.repeat","arguments":{"text":"hello"}})` runs the selected tool. Replace `echo.repeat` with a name returned by `get_tools`. For recognized argument errors, the starter includes the cached input schema if available.
+- `call({"tool":"echo.repeat","arguments":{"text":"hello"}})` runs the selected tool. Replace `echo.repeat` with a name returned by `get_tools`. For recognized argument errors, the launcher includes the cached input schema if available.
 - `add_integration`, `get_integration` and `edit_integration` use the MCPHub server API.
 - `reload_integration` reconnects a selected integration and refreshes its catalog. `delete_integration` removes its registration. Both accept the integration name in `server`.
-- To restart MCPHub on Windows, use `reload_integration({"all":true})` without `server`, run `mcphub-stdio.exe --restart-hub`, or press `R` then `Y` in the HTTP dashboard. This interrupts active MCP calls across the profile. The launcher clears tool catalogs and starts MCPHub through `npx` using `@latest`. The HTTP listener stays up and on-demand integrations start on next use.
+- To restart MCPHub on Windows, use `reload_integration({"all":true})` without `server`, run `mcphub-launcher.exe --restart-hub`, or press `R` then `Y` in the HTTP dashboard. This interrupts active MCP calls across the profile. The launcher clears tool catalogs and starts MCPHub using `@latest`. The HTTP listener stays up and on-demand integrations start on next use.
 
 Changing only `options.timeout` or `options.maxTotalTimeout` preserves the cached catalog. When a refresh takes more than 300 ms, it can return that snapshot as `catalogSource: last_known` and update it when MCPHub replies. Tool calls use the live hub. On first use, fetching an uncached catalog waits for the hub. Startup may also prompt MCPHub to populate its own missing backend catalogs.
 
-The default profile is `%LOCALAPPDATA%\MCPHubSTDIO`, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, pass both `--profile-dir` and a free `--port`. The internal hub stays up when the HTTP launcher stops. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
+The default profile is `%LOCALAPPDATA%\MCPHubLauncher\data`, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, pass both `--profile-dir` and a free `--port`. The internal hub stays up when the HTTP launcher stops. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
 
 Register a trusted server with `add_integration({"server":"echo","config":{"type":"stdio","command":"node","args":["C:/tools/echo.mjs"],"startOnDemand":true}})`. The launcher verifies enabled servers and returns the live tool count. Use `get_integration({"server":"echo"})` to read the status and configuration, then pass the complete native configuration to `edit_integration`. Keep MCPHub's `hiddenValues` for unchanged secrets. Clients can run commands and access sensitive settings. Only connect trusted clients.
 
@@ -66,7 +68,7 @@ The startup summary and integration lists rank frequently used integrations firs
 
 Call `logs({})` for the profile's log folder and the 10 latest events across launcher processes. Use `logs({"hours":24,"limit":100})` for the last day. Filter by exact integration with `logs({"prefix":"echo"})` or by command with `logs({"tool":"echo.echo"})`. The launcher searches summary files in the profile log folder and its subfolders. Pass `nextBefore` as `before` with the same time range to read older events.
 
-By default, each launcher writes JSONL summaries and full traces under `%TEMP%\mcphub-stdio\logs\<profile hash>`. Traces include startup environment variables and routing metadata and may contain private data or secrets despite field masking. Set `MCPHUB_STDIO_LOG=summary` to record only summaries or `MCPHUB_STDIO_LOG=off` to disable recording. Delete traces after troubleshooting.
+By default, each launcher writes JSONL summaries and full traces under `%TEMP%\mcphub-launcher\logs\<profile hash>`. Traces include startup environment variables and routing metadata and may contain private data or secrets despite field masking. Set `MCPHUB_STDIO_LOG=summary` to record only summaries or `MCPHUB_STDIO_LOG=off` to disable recording. Delete traces after troubleshooting.
 
 ## Build
 

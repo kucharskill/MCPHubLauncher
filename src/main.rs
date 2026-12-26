@@ -31,13 +31,13 @@ fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
         match arg.to_str() {
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: mcphub-stdio [--profile-dir PATH] [--port PORT] [--http-port PORT] [--restart-hub]\n--restart-hub interrupts all MCP operations and clears tool catalogs."
+                    "Usage: mcphub-launcher [--profile-dir PATH] [--port PORT] [--http-port PORT] [--restart-hub]\n--restart-hub interrupts all MCP operations and clears tool catalogs."
                 );
                 return Ok(None);
             }
             Some("--version" | "-V") => {
                 println!(
-                    "mcphub-stdio {}",
+                    "mcphub-launcher {}",
                     option_env!("MCPHUB_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
                 );
                 return Ok(None);
@@ -81,26 +81,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let profile = Profile::open(dir, options.port.unwrap_or(profile::DEFAULT_PORT))?;
     let hub = Hub::new(profile)?;
-    if options.restart_hub {
-        #[cfg(windows)]
-        {
-            // A detached npx must not keep the caller's redirected pipes open.
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-            for handle in [
-                io::stdin().as_raw_handle(),
-                io::stdout().as_raw_handle(),
-                io::stderr().as_raw_handle(),
-            ] {
-                if !handle.is_null()
-                    && handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
-                {
-                    unsafe {
-                        SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
-                    }
+    #[cfg(windows)]
+    {
+        // A detached runtime must not keep the caller's redirected pipes open.
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        for handle in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            if !handle.is_null() && handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+                unsafe {
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
                 }
             }
         }
+    }
+    if options.restart_hub {
         println!("{}", hub.restart().await.map_err(io::Error::other)?);
         return Ok(());
     }
@@ -134,7 +132,7 @@ async fn main() {
     let result = run().await;
     diagnostics::record(serde_json::json!({"event":"shutdown","error":result.is_err()}));
     if let Err(error) = result {
-        eprintln!("mcphub-stdio: {error}");
+        eprintln!("mcphub-launcher: {error}");
         std::process::exit(1);
     }
 }

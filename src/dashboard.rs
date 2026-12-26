@@ -352,7 +352,7 @@ fn render(
     let mut lines = Vec::new();
     if height >= 6 {
         lines.push(Line::from(vec![
-            " MCPHubSTDIO ".bold().cyan(),
+            " MCP Hub Launcher ".bold().cyan(),
             " ONLINE ".green().bold(),
             format!(
                 " http://127.0.0.1:{port}/mcp   uptime {:02}:{:02}:{:02}  R: restart",

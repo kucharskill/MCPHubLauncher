@@ -1,5 +1,5 @@
 param(
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs/MCPHubSTDIO'),
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'MCPHubLauncher'),
     [string]$ReleaseDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -10,20 +10,20 @@ $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $lock = [IO.File]::Open((Join-Path $InstallDir '.install.lock'), 'OpenOrCreate', 'Write', 'None')
 $id = [Guid]::NewGuid().ToString('N')
-$name = 'mcphub-stdio.exe'
+$name = 'mcphub-launcher.exe'
 $target = Join-Path $InstallDir $name
-$incoming = Join-Path $InstallDir "mcphub-stdio.new-$id.exe"
-$backup = Join-Path $InstallDir "mcphub-stdio.old-$id.exe"
+$incoming = Join-Path $InstallDir "mcphub-launcher.new-$id.exe"
+$backup = Join-Path $InstallDir "mcphub-launcher.old-$id.exe"
 try {
     if ($ReleaseDirectory) {
         Copy-Item -LiteralPath (Join-Path $ReleaseDirectory $name) -Destination $incoming
     } else {
-        $download = "https://github.com/kucharskill/MCPHubSTDIO/releases/latest/download/${name}?request=$id"
+        $download = "https://github.com/kucharskill/MCPHubLauncher/releases/latest/download/${name}?request=$id"
         Invoke-WebRequest -UseBasicParsing -Uri $download -Headers @{ 'Cache-Control' = 'no-cache'; Pragma = 'no-cache' } -OutFile $incoming
     }
 
-    Get-ChildItem -LiteralPath $InstallDir -Filter 'mcphub-stdio.old-*.exe' -File |
-        Where-Object Name -Match '^mcphub-stdio\.old-[a-f0-9]{32}\.exe$' |
+    Get-ChildItem -LiteralPath $InstallDir -Filter 'mcphub-launcher.old-*.exe' -File |
+        Where-Object Name -Match '^mcphub-launcher\.old-[a-f0-9]{32}\.exe$' |
         Remove-Item -ErrorAction SilentlyContinue
     if ([IO.File]::Exists($target)) { [IO.File]::Move($target, $backup) }
     try { [IO.File]::Move($incoming, $target) }

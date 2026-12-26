@@ -73,7 +73,7 @@ pub fn get(url: &str, output: &mut dyn Write, limit: usize) -> io::Result<()> {
             ));
         }
         path.push(0);
-        let agent = wide(concat!("mcphub-stdio/", env!("CARGO_PKG_VERSION")));
+        let agent = wide(concat!("mcphub-launcher/", env!("CARGO_PKG_VERSION")));
         let session = Handle::new(WinHttpOpen(
             agent.as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

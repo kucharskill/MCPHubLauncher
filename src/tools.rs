@@ -480,7 +480,7 @@ impl Gateway {
                     json!({"server":server,"status":"removed","directory":self.inventory(true)}),
                 )))
             }
-            _ => Err("Unknown or unavailable MCPHubSTDIO tool".into()),
+            _ => Err("Unknown or unavailable MCPHubLauncher tool".into()),
         }
     }
 

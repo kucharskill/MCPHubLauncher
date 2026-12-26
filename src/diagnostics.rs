@@ -25,7 +25,7 @@ pub fn start(profile: &Path) {
         Sha256::digest(profile.as_os_str().as_encoded_bytes())
     );
     let folder = env::temp_dir()
-        .join("mcphub-stdio")
+        .join("mcphub-launcher")
         .join("logs")
         .join(&hash[..16]);
     let mode = env::var("MCPHUB_STDIO_LOG").unwrap_or_else(|_| "full".into());

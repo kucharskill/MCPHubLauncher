@@ -35,12 +35,13 @@ jobs:
         run: |
           $project = $PWD
           $release = New-Item -ItemType Directory -Force ".tmp/release/$env:MCPHUB_RELEASE_VERSION"
-          Copy-Item target/release/mcphub-stdio.exe $release.FullName
+          Copy-Item target/release/mcphub-launcher.exe $release.FullName
           $installed = Join-Path $release.FullName 'installed'
           ./install.ps1 -ReleaseDirectory $release.FullName -InstallDir $installed
           ./install.ps1 -ReleaseDirectory $release.FullName -InstallDir $installed
-          $env:HUB_BINARY = Join-Path $installed 'mcphub-stdio.exe'
-          if ((& $env:HUB_BINARY --version) -ne "mcphub-stdio $env:MCPHUB_RELEASE_VERSION") { throw 'Incorrect release version.' }
+          $env:HUB_BINARY = Join-Path $installed 'mcphub-launcher.exe'
+          if ((& $env:HUB_BINARY --version) -ne "mcphub-launcher $env:MCPHUB_RELEASE_VERSION") { throw 'Incorrect release version.' }
+          @{updatePath=(Join-Path $release.FullName 'mcphub-launcher.exe')} | ConvertTo-Json | Set-Content (Join-Path $installed 'mcphub-launcher.json') -Encoding utf8NoBOM
           $env:HUB_TEST_LIVE = '1'
           Set-Location $installed
           node --test --test-concurrency=1 "$project/tests/http.test.mjs"
@@ -52,5 +53,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = $env:MCPHUB_RELEASE_VERSION
-          gh release create "v$version" ".tmp/release/$version/mcphub-stdio.exe" --target "$env:GITHUB_SHA" --title "v$version" --generate-notes --latest
+          gh release create "v$version" ".tmp/release/$version/mcphub-launcher.exe" --target "$env:GITHUB_SHA" --title "v$version" --generate-notes --latest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

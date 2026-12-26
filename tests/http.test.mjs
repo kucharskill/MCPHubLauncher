@@ -10,7 +10,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const binary = resolve(process.env.HUB_BINARY ?? 'target/release/mcphub-stdio.exe');
+const binary = resolve(process.env.HUB_BINARY ?? 'target/release/mcphub-launcher.exe');
 assert.ok(existsSync(binary), `Build the test executable first: ${binary}`);
 const modern = '2026-07-28';
 const legacy = '2025-11-25';

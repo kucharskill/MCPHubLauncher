@@ -114,7 +114,9 @@ impl Hub {
         let check = format!(
             r#"$ErrorActionPreference='Stop'
 $p=Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'
-if ($p.Name -ne 'node.exe' -or $p.CommandLine -notmatch '[\\/]@samanhappy[\\/]mcphub[\\/]bin[\\/]cli\.js"?\s*$') {{exit 1}}
+$entry = $p.Name -in @('node.exe','bun.exe') -and $p.CommandLine -match '[\\/]@samanhappy[\\/]mcphub[\\/]bin[\\/]cli\.js"?\s*$'
+$bun = $p.Name -eq 'bun.exe' -and $p.CommandLine -match '^\s*(?:"[^"]+"|\S+)\s+x\s+--bun\s+--ignore-scripts\s+@samanhappy/mcphub@latest\s*$'
+if (-not ($entry -or $bun)) {{exit 1}}
 "#
         );
         let checked = command
@@ -126,7 +128,7 @@ if ($p.Name -ne 'node.exe' -or $p.CommandLine -notmatch '[\\/]@samanhappy[\\/]mc
             .await
             .is_ok_and(|r| r.is_ok_and(|o| o.status.success()));
         if !ok || listener(port) != Some(pid) {
-            return Err("Expected the profile's Node.js MCPHub process. Nothing stopped.".into());
+            return Err("Expected the profile's MCPHub process. Nothing stopped.".into());
         }
         let output = tokio::process::Command::new(system.join("taskkill.exe"))
             .args(["/pid", &pid.to_string(), "/t", "/f"])

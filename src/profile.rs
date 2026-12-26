@@ -27,12 +27,7 @@ pub struct Profile {
 }
 
 pub fn default_dir() -> io::Result<PathBuf> {
-    let base = env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("XDG_DATA_HOME").map(PathBuf::from))
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .ok_or_else(|| io::Error::other("Set --profile-dir to a writable directory"))?;
-    Ok(base.join("MCPHubSTDIO"))
+    Ok(env::current_exe()?.with_file_name("data"))
 }
 
 pub fn lock_file(dir: &Path, name: &str) -> io::Result<File> {
@@ -122,7 +117,7 @@ impl Profile {
                     "users": [],
                     "bearerKeys": [{
                         "id": Uuid::new_v4().to_string(),
-                        "name": "MCPHubSTDIO",
+                        "name": "MCP Hub Launcher",
                         "tokenHash": token_hash,
                         "kind": "system",
                         "enabled": true,

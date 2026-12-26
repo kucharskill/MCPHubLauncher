@@ -23,19 +23,6 @@ pub fn clean(directory: &std::path::Path) {
 pub fn lock(directory: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
     let path = directory.join(LOCK_FILE);
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .open(&path)
-    {
-        Ok(file) => {
-            file.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))?;
-            return Ok(file);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-        Err(e) => return Err(e),
-    }
     OpenOptions::new()
         .write(true)
         .create(true)
@@ -45,13 +32,13 @@ pub fn lock(directory: &std::path::Path) -> std::io::Result<std::fs::File> {
 }
 
 fn staging_name(name: &str) -> bool {
-    name.strip_prefix("mcphub-stdio.new-")
+    name.strip_prefix("mcphub-launcher.new-")
         .and_then(|name| name.strip_suffix(".exe"))
         .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn retired_name(name: &str) -> bool {
-    name.strip_prefix("mcphub-stdio.old-")
+    name.strip_prefix("mcphub-launcher.old-")
         .and_then(|name| name.strip_suffix(".exe"))
         .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
@@ -62,16 +49,16 @@ mod tests {
     #[test]
     fn cleanup_accepts_only_exact_installer_backup_names() {
         assert!(staging_name(
-            "mcphub-stdio.new-0123456789abcdef0123456789abcdef.exe"
+            "mcphub-launcher.new-0123456789abcdef0123456789abcdef.exe"
         ));
         assert!(retired_name(
-            "mcphub-stdio.old-0123456789abcdef0123456789abcdef.exe"
+            "mcphub-launcher.old-0123456789abcdef0123456789abcdef.exe"
         ));
         for name in [
-            "mcphub-stdio.exe",
+            "mcphub-launcher.exe",
             "other.old-0123456789abcdef0123456789abcdef.exe",
-            "mcphub-stdio.old-not-a-guid.exe",
-            "mcphub-stdio.old-0123456789abcdef0123456789abcdef.exe.bak",
+            "mcphub-launcher.old-not-a-guid.exe",
+            "mcphub-launcher.old-0123456789abcdef0123456789abcdef.exe.bak",
         ] {
             assert!(!retired_name(name));
         }

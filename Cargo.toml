@@ -1,10 +1,10 @@
 [package]
-name = "mcphub-stdio"
+name = "mcphub-launcher"
 version = "0.1.0"
 edition = "2024"
 description = "Local MCPHub launcher and Streamable HTTP gateway"
 license = "MIT"
-repository = "https://github.com/kucharskill/MCPHubSTDIO"
+repository = "https://github.com/kucharskill/MCPHubLauncher"
 
 [dependencies]
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
