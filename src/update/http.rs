@@ -2,7 +2,7 @@ use std::{
     ffi::c_void,
     io::{self, Write},
     ptr,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use windows_sys::Win32::Networking::WinHttp::*;
 
@@ -34,8 +34,14 @@ fn check(result: i32) -> io::Result<()> {
     }
 }
 
-pub fn get(url: &str, output: &mut dyn Write, limit: usize) -> io::Result<()> {
-    let began = Instant::now();
+fn set_remaining(handle: &Handle, deadline: Instant) -> io::Result<()> {
+    let ms = super::remaining(deadline)?
+        .as_millis()
+        .clamp(1, i32::MAX as u128) as i32;
+    unsafe { check(WinHttpSetTimeouts(handle.0, ms, ms, ms, ms)) }
+}
+
+pub fn get(url: &str, output: &mut dyn Write, limit: usize, deadline: Instant) -> io::Result<()> {
     let url = wide(url);
     // WinHTTP owns all HTTP/TLS handling. URL_COMPONENTS borrows slices of this UTF-16 URL.
     unsafe {
@@ -81,7 +87,7 @@ pub fn get(url: &str, output: &mut dyn Write, limit: usize) -> io::Result<()> {
             ptr::null(),
             0,
         ))?;
-        check(WinHttpSetTimeouts(session.0, 3000, 3000, 3000, 5000))?;
+        set_remaining(&session, deadline)?;
         let connection = Handle::new(WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0))?;
         let flags = if parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS {
             WINHTTP_FLAG_SECURE
@@ -100,6 +106,7 @@ pub fn get(url: &str, output: &mut dyn Write, limit: usize) -> io::Result<()> {
         ))?;
         let headers =
             wide("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
+        set_remaining(&request, deadline)?;
         check(WinHttpSendRequest(
             request.0,
             headers.as_ptr(),
@@ -109,6 +116,7 @@ pub fn get(url: &str, output: &mut dyn Write, limit: usize) -> io::Result<()> {
             0,
             0,
         ))?;
+        set_remaining(&request, deadline)?;
         check(WinHttpReceiveResponse(request.0, ptr::null_mut()))?;
         let mut status = 0u32;
         let mut size = std::mem::size_of_val(&status) as u32;
@@ -125,17 +133,22 @@ pub fn get(url: &str, output: &mut dyn Write, limit: usize) -> io::Result<()> {
         }
         let mut total = 0usize;
         loop {
-            if began.elapsed() > Duration::from_secs(20) {
-                return Err(io::Error::other("update download timed out"));
+            set_remaining(&request, deadline)?;
+            let mut available = 0;
+            check(WinHttpQueryDataAvailable(request.0, &mut available))?;
+            set_remaining(&request, deadline)?;
+            if available == 0 {
+                return Ok(());
             }
             let mut buffer = [0u8; 32768];
             let mut read = 0u32;
             check(WinHttpReadData(
                 request.0,
                 buffer.as_mut_ptr().cast(),
-                buffer.len() as u32,
+                available.min(buffer.len() as u32),
                 &mut read,
             ))?;
+            super::remaining(deadline)?;
             if read == 0 {
                 return Ok(());
             }

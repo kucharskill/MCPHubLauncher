@@ -8,8 +8,10 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
+const UPDATE_BUDGET: Duration = Duration::from_secs(30);
 const API: &str = "https://api.github.com/repos/kucharskill/MCPHubLauncher/releases/latest";
 const CONFIG: &str = "mcphub-launcher.json";
 
@@ -31,13 +33,21 @@ pub fn start() -> Option<Guard> {
     let directory = executable.parent()?.to_path_buf();
     let stopped = Arc::new(Mutex::new(false));
     let cancel = stopped.clone();
+    let deadline = Instant::now() + UPDATE_BUDGET;
     std::thread::Builder::new()
         .name("mcp-update".into())
         .spawn(move || {
-            let _ = attempt(&directory, &cancel, http::get);
+            let _ = attempt(&directory, &cancel, deadline, http::get);
         })
         .ok()?;
     Some(Guard(stopped))
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
 
 fn digest(path: &Path) -> io::Result<String> {
@@ -50,12 +60,12 @@ impl Drop for Incoming {
     }
 }
 
-type Fetch<'a> = dyn FnMut(&str, &mut dyn io::Write, usize) -> io::Result<()> + 'a;
+type Fetch<'a> = dyn FnMut(&str, &mut dyn io::Write, usize, Instant) -> io::Result<()> + 'a;
 const MAX_SIZE: usize = 32 * 1024 * 1024;
 
-fn github_asset(get: &mut Fetch<'_>) -> io::Result<(String, String)> {
+fn github_asset(get: &mut Fetch<'_>, deadline: Instant) -> io::Result<(String, String)> {
     let mut bytes = Vec::new();
-    get(API, &mut bytes, 2 * 1024 * 1024)?;
+    get(API, &mut bytes, 2 * 1024 * 1024, deadline)?;
     let release: Value = serde_json::from_slice(&bytes)?;
     let assets = release["assets"]
         .as_array()
@@ -91,7 +101,8 @@ fn github_asset(get: &mut Fetch<'_>) -> io::Result<(String, String)> {
 fn attempt(
     directory: &Path,
     stopped: &Mutex<bool>,
-    mut get: impl FnMut(&str, &mut dyn io::Write, usize) -> io::Result<()>,
+    deadline: Instant,
+    mut get: impl FnMut(&str, &mut dyn io::Write, usize, Instant) -> io::Result<()>,
 ) -> io::Result<()> {
     let _lock = install_cleanup::lock(directory)?;
     install_cleanup::clean(directory);
@@ -109,7 +120,7 @@ fn attempt(
         .as_str()
         .ok_or_else(|| io::Error::other("invalid updatePath"))?;
     let (expected, url) = if source == API {
-        let (sha, url) = github_asset(&mut get)?;
+        let (sha, url) = github_asset(&mut get, deadline)?;
         (sha, Some(url))
     } else {
         let path = Path::new(source);
@@ -125,11 +136,12 @@ fn attempt(
     if expected == digest(&directory.join("mcphub-launcher.exe"))? {
         return Ok(());
     }
+    remaining(deadline)?;
     let (id, incoming) = staging(directory);
     {
         let mut file = fs::File::create_new(&incoming.0)?;
         if let Some(url) = url {
-            get(&url, &mut file, MAX_SIZE)?;
+            get(&url, &mut file, MAX_SIZE, deadline)?;
         } else {
             io::copy(&mut fs::File::open(source)?, &mut file)?;
         }
@@ -138,7 +150,7 @@ fn attempt(
     if digest(&incoming.0)? != expected {
         return Err(io::Error::other("asset SHA-256 mismatch"));
     }
-    replace(directory, incoming, &id, stopped)
+    replace(directory, incoming, &id, stopped, deadline)
 }
 
 fn staging(directory: &Path) -> (String, Incoming) {
@@ -152,6 +164,7 @@ fn replace(
     incoming: Incoming,
     id: &str,
     stopped: &Mutex<bool>,
+    deadline: Instant,
 ) -> io::Result<()> {
     let cancelled = stopped
         .lock()
@@ -161,6 +174,8 @@ fn replace(
     }
     let target = directory.join("mcphub-launcher.exe");
     let backup = directory.join(format!("mcphub-launcher.old-{id}.exe"));
+    // Once the swap begins, always finish it or roll back.
+    remaining(deadline)?;
     fs::rename(&target, &backup)?;
     if let Err(error) = fs::rename(&incoming.0, &target) {
         let _ = fs::rename(&backup, &target);

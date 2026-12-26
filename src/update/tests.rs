@@ -7,6 +7,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+fn deadline() -> Instant {
+    Instant::now() + UPDATE_BUDGET
+}
 fn directory() -> PathBuf {
     let id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -45,11 +48,16 @@ fn fresh_installation_creates_config_and_checks_every_start() {
     let directory = directory();
     for _ in 0..2 {
         let mut calls = 0;
-        let result = attempt(&directory, &Mutex::new(false), |url, _, _| {
-            assert_eq!(url, API);
-            calls += 1;
-            Err(io::Error::other("offline"))
-        });
+        let result = attempt(
+            &directory,
+            &Mutex::new(false),
+            deadline(),
+            |url, _, _, _| {
+                assert_eq!(url, API);
+                calls += 1;
+                Err(io::Error::other("offline"))
+            },
+        );
         assert!(result.is_err());
         assert_eq!(calls, 1);
         assert_eq!(state(&directory), json!({"updatePath":API}));
@@ -59,14 +67,19 @@ fn fresh_installation_creates_config_and_checks_every_start() {
 fn different_digest_downloads_and_replaces_the_image() {
     let directory = directory();
     let mut requests = 0;
-    attempt(&directory, &Mutex::new(false), |url, output, _| {
-        requests += 1;
-        if url == API {
-            output.write_all(&serde_json::to_vec(&release("v0.1.6-build.1")).unwrap())
-        } else {
-            output.write_all(b"new-image")
-        }
-    })
+    attempt(
+        &directory,
+        &Mutex::new(false),
+        deadline(),
+        |url, output, _, _| {
+            requests += 1;
+            if url == API {
+                output.write_all(&serde_json::to_vec(&release("v0.1.6-build.1")).unwrap())
+            } else {
+                output.write_all(b"new-image")
+            }
+        },
+    )
     .unwrap();
     assert_eq!(requests, 2);
     assert_eq!(
@@ -94,14 +107,19 @@ fn matching_digest_skips_download_regardless_of_version() {
     for tag in ["v0.1.5-build.7", "v0.1.4", "v99.0.0"] {
         let directory = directory();
         let mut requests = 0;
-        attempt(&directory, &Mutex::new(false), |url, output, _| {
-            assert_eq!(url, API);
-            requests += 1;
-            let mut response = release(tag);
-            response["assets"][0]["digest"] =
-                json!(digest(&directory.join("mcphub-launcher.exe")).unwrap());
-            output.write_all(&serde_json::to_vec(&response).unwrap())
-        })
+        attempt(
+            &directory,
+            &Mutex::new(false),
+            deadline(),
+            |url, output, _, _| {
+                assert_eq!(url, API);
+                requests += 1;
+                let mut response = release(tag);
+                response["assets"][0]["digest"] =
+                    json!(digest(&directory.join("mcphub-launcher.exe")).unwrap());
+                output.write_all(&serde_json::to_vec(&response).unwrap())
+            },
+        )
         .unwrap();
         assert_eq!(requests, 1);
         assert_eq!(
@@ -117,9 +135,12 @@ fn busy_installer_lock_fails_immediately_without_network() {
     let _lock = install_cleanup::lock(&directory).unwrap();
     let began = Instant::now();
     assert!(
-        attempt(&directory, &Mutex::new(false), |_, _, _| panic!(
-            "network while locked"
-        ))
+        attempt(
+            &directory,
+            &Mutex::new(false),
+            deadline(),
+            |_, _, _, _| panic!("network while locked")
+        )
         .is_err()
     );
     assert!(began.elapsed() < Duration::from_secs(1));
@@ -134,14 +155,19 @@ fn concurrent_starts_make_one_attempt_while_locked() {
             let directory = directory.clone();
             let requests = requests.clone();
             thread::spawn(move || {
-                let _ = attempt(&directory, &Mutex::new(false), |_, output, _| {
-                    requests.fetch_add(1, Ordering::SeqCst);
-                    thread::sleep(Duration::from_millis(50));
-                    let mut response = release("v0.1.5-build.7");
-                    response["assets"][0]["digest"] =
-                        json!(digest(&directory.join("mcphub-launcher.exe")).unwrap());
-                    output.write_all(&serde_json::to_vec(&response).unwrap())
-                });
+                let _ = attempt(
+                    &directory,
+                    &Mutex::new(false),
+                    deadline(),
+                    |_, output, _, _| {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(50));
+                        let mut response = release("v0.1.5-build.7");
+                        response["assets"][0]["digest"] =
+                            json!(digest(&directory.join("mcphub-launcher.exe")).unwrap());
+                        output.write_all(&serde_json::to_vec(&response).unwrap())
+                    },
+                );
             })
         })
         .collect();
@@ -155,14 +181,19 @@ fn concurrent_starts_make_one_attempt_while_locked() {
 fn partial_download_failure_keeps_the_old_image() {
     let directory = directory();
     assert!(
-        attempt(&directory, &Mutex::new(false), |url, output, _| {
-            if url == API {
-                output.write_all(&serde_json::to_vec(&release("v0.1.6-build.1")).unwrap())
-            } else {
-                output.write_all(b"partial")?;
-                Err(io::Error::other("connection lost"))
+        attempt(
+            &directory,
+            &Mutex::new(false),
+            deadline(),
+            |url, output, _, _| {
+                if url == API {
+                    output.write_all(&serde_json::to_vec(&release("v0.1.6-build.1")).unwrap())
+                } else {
+                    output.write_all(b"partial")?;
+                    Err(io::Error::other("connection lost"))
+                }
             }
-        })
+        )
         .is_err()
     );
     assert_eq!(
@@ -188,13 +219,18 @@ fn normal_exit_cancels_before_swap_and_locked_target_is_left_untouched() {
                     .unwrap(),
             )
         };
-        let result = attempt(&directory, &Mutex::new(cancel), |url, output, _| {
-            if url == API {
-                output.write_all(&serde_json::to_vec(&release("v0.1.6-build.1")).unwrap())
-            } else {
-                output.write_all(b"new-image")
-            }
-        });
+        let result = attempt(
+            &directory,
+            &Mutex::new(cancel),
+            deadline(),
+            |url, output, _, _| {
+                if url == API {
+                    output.write_all(&serde_json::to_vec(&release("v0.1.6-build.1")).unwrap())
+                } else {
+                    output.write_all(b"new-image")
+                }
+            },
+        );
         assert_eq!(result.is_ok(), cancel);
         drop(held);
         assert_eq!(
@@ -210,9 +246,70 @@ fn invalid_release_response_preserves_the_image() {
     for response in [b"invalid JSON".to_vec(),serde_json::to_vec(&json!({"tag_name":"v0.1.6","assets":[]})).unwrap(),
         serde_json::to_vec(&json!({"tag_name":"v0.1.6","assets":[{"name":"mcphub-launcher.exe","browser_download_url":"https://example.com/program.exe"}]})).unwrap()] {
         let directory=directory();
-        assert!(attempt(&directory, &Mutex::new(false),|url,output,_|{assert_eq!(url,API);output.write_all(&response)}).is_err());
+        assert!(attempt(&directory, &Mutex::new(false),deadline(), |url,output,_, _|{assert_eq!(url,API);output.write_all(&response)}).is_err());
         assert_eq!(fs::read(directory.join("mcphub-launcher.exe")).unwrap(),b"old-image");no_staging(&directory);
     }
+}
+
+#[test]
+fn metadata_and_asset_share_a_deadline_and_late_files_are_discarded() {
+    let dir = directory();
+    let until = Instant::now() + Duration::from_millis(500);
+    let mut calls = 0;
+    let result = attempt(&dir, &Mutex::new(false), until, |url, out, _, end| {
+        assert_eq!(end, until);
+        calls += 1;
+        if url == API {
+            return out.write_all(&serde_json::to_vec(&release("v1")).unwrap());
+        }
+        thread::sleep(end.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
+        out.write_all(b"new-image")
+    });
+    assert_eq!(calls, 2);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(
+        fs::read(dir.join("mcphub-launcher.exe")).unwrap(),
+        b"old-image"
+    );
+    no_staging(&dir);
+}
+
+#[test]
+fn slow_response_cannot_renew_the_download_budget() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut buf = [0; 1024];
+        socket.read_exact(&mut buf[..1]).unwrap();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: 40\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        for _ in 0..40 {
+            if socket.write_all(b"x").is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let mut bytes = Vec::new();
+    let start = Instant::now();
+    let result = http::get(
+        &format!("http://{address}/slow"),
+        &mut bytes,
+        100,
+        start + Duration::from_secs(1),
+    );
+    let elapsed = start.elapsed();
+    server.join().unwrap();
+    assert!(result.is_err());
+    assert!(!bytes.is_empty() && bytes.len() < 40);
+    assert!(
+        elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
 }
 
 #[test]
@@ -240,7 +337,12 @@ fn native_http_streams_content_and_rejects_http_errors_and_oversized_responses()
             .unwrap();
         });
         let mut bytes = Vec::new();
-        let result = http::get(&format!("http://{address}/asset?test=1"), &mut bytes, limit);
+        let result = http::get(
+            &format!("http://{address}/asset?test=1"),
+            &mut bytes,
+            limit,
+            deadline(),
+        );
         server.join().unwrap();
         assert_eq!(result.is_ok(), success);
         if success {
@@ -258,7 +360,7 @@ fn dropping_the_startup_guard_waits_only_for_the_swap_section() {
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
     let worker_dir = directory.clone();
     let worker = thread::spawn(move || {
-        attempt(&worker_dir, &flag, |url, output, _| {
+        attempt(&worker_dir, &flag, deadline(), |url, output, _, _| {
             if url == API {
                 output.write_all(&serde_json::to_vec(&release("v0.1.6-build.1")).unwrap())
             } else {
@@ -285,7 +387,7 @@ fn dropping_the_startup_guard_waits_only_for_the_swap_section() {
 #[ignore = "downloads the latest public GitHub executable through native WinHTTP"]
 fn live_github_update() {
     let directory = directory();
-    attempt(&directory, &Mutex::new(false), http::get).unwrap();
+    attempt(&directory, &Mutex::new(false), deadline(), http::get).unwrap();
     assert_eq!(state(&directory), json!({"updatePath":API}));
     let file = fs::read(directory.join("mcphub-launcher.exe")).unwrap();
     assert!(file.len() > 100_000);
@@ -301,7 +403,7 @@ fn local_update_uses_digest_without_network_and_preserves_settings() {
     let mut record = json!({"other":42});
     record["updatePath"] = json!(source);
     save(&directory, &record).unwrap();
-    attempt(&directory, &Mutex::new(false), |_, _, _| {
+    attempt(&directory, &Mutex::new(false), deadline(), |_, _, _, _| {
         panic!("local mode must not use network")
     })
     .unwrap();
@@ -317,7 +419,7 @@ fn local_update_uses_digest_without_network_and_preserves_settings() {
         .unwrap()
         .modified()
         .unwrap();
-    attempt(&directory, &Mutex::new(false), |_, _, _| {
+    attempt(&directory, &Mutex::new(false), deadline(), |_, _, _, _| {
         panic!("no network")
     })
     .unwrap();
@@ -352,9 +454,12 @@ fn broken_local_update_never_falls_back_to_github() {
         record["updatePath"] = json!(path);
         save(&directory, &record).unwrap();
         assert!(
-            attempt(&directory, &Mutex::new(false), |_, _, _| panic!(
-                "no network"
-            ))
+            attempt(
+                &directory,
+                &Mutex::new(false),
+                deadline(),
+                |_, _, _, _| panic!("no network")
+            )
             .is_err()
         );
         assert_eq!(
@@ -369,13 +474,18 @@ fn broken_local_update_never_falls_back_to_github() {
 fn mismatched_asset_digest_preserves_installed_image() {
     let directory = directory();
     assert!(
-        attempt(&directory, &Mutex::new(false), |url, output, _| {
-            if url == API {
-                output.write_all(&serde_json::to_vec(&release("v0.1.5")).unwrap())
-            } else {
-                output.write_all(b"unexpected-image")
+        attempt(
+            &directory,
+            &Mutex::new(false),
+            deadline(),
+            |url, output, _, _| {
+                if url == API {
+                    output.write_all(&serde_json::to_vec(&release("v0.1.5")).unwrap())
+                } else {
+                    output.write_all(b"unexpected-image")
+                }
             }
-        })
+        )
         .is_err()
     );
     assert_eq!(
