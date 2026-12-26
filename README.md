@@ -58,54 +58,21 @@ To override these defaults, set values from 1 to 2,147,483,647 in whole millisec
 - `get_tools({"prefix":"echo"})` lists tool names and descriptions. Use `get_tools({"prefix":["echo","notes"]})` for several integrations.
 - `get_tools({"tools":["echo.repeat","notes.search"]})` returns the selected definitions with input schemas in request order. Use a one-element array for a single tool.
 - `call({"tool":"echo.repeat","arguments":{"text":"hello"}})` runs the selected tool. Replace `echo.repeat` with a name returned by `get_tools`. For recognized argument errors, the starter includes the cached input schema if available.
-- `add_mcp_as_integration` registers an MCP integration and checks its live tool catalog. Supply `server` as the integration name, along with `description` and a `source` such as `npm:@scope/package`, `uvx:package`, `https://example.com/mcp`, or `local:alias`.
-- `reload_integration` reconnects a selected integration and refreshes its catalog. `remove_integration` removes its registration. Both accept the integration name in `server`.
+- `add_integration`, `get_integration` and `edit_integration` use the MCPHub server API.
+- `reload_integration` reconnects a selected integration and refreshes its catalog. `delete_integration` removes its registration. Both accept the integration name in `server`.
 - To restart MCPHub on Windows, use `reload_integration({"all":true})` without `server`, run `mcphub-stdio.exe --restart-hub`, or press `R` then `Y` in the HTTP dashboard. This interrupts active MCP calls across the profile. The launcher clears tool catalogs and starts MCPHub through `npx` using `@latest`. The HTTP listener stays up and on-demand integrations start on next use.
 
 Changing only `options.timeout` or `options.maxTotalTimeout` preserves the cached catalog. When a refresh takes more than 300 ms, it can return that snapshot as `catalogSource: last_known` and update it when MCPHub replies. Tool calls use the live hub. On first use, fetching an uncached catalog waits for the hub. Startup may also prompt MCPHub to populate its own missing backend catalogs.
 
 The default profile is `%LOCALAPPDATA%\MCPHubSTDIO`, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, pass both `--profile-dir` and a free `--port`. The hub stays up when a client closes its stdio connection. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
 
-To register an MCP with custom process arguments or credentials, define an alias in `sources.json` in the profile directory. The descriptor uses [MCPHub server configuration](https://github.com/samanhappy/mcphub) fields. Give the agent the alias and a short description of the backend's purpose.
+Register a trusted server with `add_integration({"server":"echo","config":{"type":"stdio","command":"node","args":["C:/tools/echo.mjs"],"startOnDemand":true}})`. The launcher verifies enabled servers and returns the live tool count. Use `get_integration({"server":"echo"})` to read the status and configuration, then pass the complete native configuration to `edit_integration`. Keep MCPHub's `hiddenValues` for unchanged secrets. Clients can run commands and access sensitive settings. Only connect trusted clients.
 
-```json
-{
-  "my-server": {
-    "type": "stdio",
-    "command": "node",
-    "args": ["C:/tools/my-server/mcp.js"]
-  }
-}
-```
-
-Clients connected to the starter can add npm or Python packages and run their code as the current Windows user. Use packages you trust.
-
-## CLI Hub
-
-Add local commands in `cli_settings.json` beside `mcp_settings.json`. The launcher reads the file on each lookup. Existing MCP registrations reserve their prefixes, including disabled ones.
-
-```json
-{
-  "node-info": {
-    "description": "Check the local Node.js installation",
-    "commands": {
-      "version": { "description": "Show the Node.js version", "command": "node", "args": ["--version"], "cacheTtlSec": 600 },
-      "help": { "description": "Show Node.js help", "command": "node", "args": ["--help"] }
-    }
-  }
-}
-```
-
-Use `get_tools({"prefix":"node-info"})` to see the commands. Call `call({"tool":"node-info.version"})` to get JSON text with `exitCode`, `stdout` and `stderr`. A successful call returns exit code 0 and a version such as `v24.22.0`. A nonzero exit sets `isError`.
-
-- Each entry in `commands` specifies its own executable and fixed arguments. When upgrading, move shared settings into each command, prepend any shared arguments and replace `nativeCli` with a command named `native_cli` with `"native": true`.
-- For trusted clients, set `"native": true` to append the caller's required `args` array. Use one string per argument. Native commands always run live. Interpreters, package runners and environment overrides can execute arbitrary code as your user.
-- Each command can set an absolute `cwd`, string-valued `env` map and `timeoutMs`. Calls can override these settings and supply UTF-8 `stdin`. The default and maximum timeout is 7,400,000 ms. Output is limited to 4 MiB per stream. Use files for binary output.
-- Only fixed commands with positive `cacheTtlSec` cache successful results. Reserve this for stable, read-only output. The profile's `cli-cache` key includes the command, arguments, working directory, explicit environment and stdin. Timeouts, inherited environment changes and binary updates do not invalidate cached results.
+The startup summary and integration lists rank frequently used integrations first. Each integration ranks its own tools independently. Only successful backend calls earn points. Scores shrink proportionally at a size-dependent threshold and are saved to `usage.json` every minute when changed and on normal exit. Explicit tool selections keep the order you request.
 
 ## Diagnostics
 
-Call `logs({})` for the profile's log folder and the 10 latest events across launcher processes. Use `logs({"hours":24,"limit":100})` for the last day. Filter by exact integration with `logs({"prefix":"node-info"})` or by command with `logs({"tool":"node-info.version"})`. The launcher searches summary files in the profile log folder and its subfolders. Pass `nextBefore` as `before` with the same time range to read older events.
+Call `logs({})` for the profile's log folder and the 10 latest events across launcher processes. Use `logs({"hours":24,"limit":100})` for the last day. Filter by exact integration with `logs({"prefix":"echo"})` or by command with `logs({"tool":"echo.echo"})`. The launcher searches summary files in the profile log folder and its subfolders. Pass `nextBefore` as `before` with the same time range to read older events.
 
 By default, each launcher writes JSONL summaries and full traces under `%TEMP%\mcphub-stdio\logs\<profile hash>`. Traces include environment variables and MCP messages and may contain private data or secrets despite field masking. Set `MCPHUB_STDIO_LOG=summary` to record only summaries or `MCPHUB_STDIO_LOG=off` to disable recording. Delete traces after troubleshooting.
 

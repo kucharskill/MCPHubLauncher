@@ -1,5 +1,4 @@
 mod catalog;
-mod cli;
 mod dashboard;
 mod diagnostics;
 mod http;
@@ -10,6 +9,7 @@ mod profile;
 mod tools;
 #[cfg(windows)]
 mod update;
+mod usage;
 
 use hub::Hub;
 use profile::Profile;
@@ -124,6 +124,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let _update = update::start();
     diagnostics::start(&hub.profile.dir);
+    let usage = hub.usage.clone();
+    usage.start();
     let background = hub.clone();
     tokio::spawn(async move {
         if let Err(error) = background.ready().await {
@@ -135,7 +137,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     if let Some(listener) = listener {
-        return Ok(listener.serve(hub).await?);
+        let result = listener.serve(hub).await;
+        usage.flush();
+        return Ok(result?);
     }
     let gateway = Gateway {
         hub,
@@ -154,6 +158,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .waiting()
             .await?;
     }
+    usage.flush();
     Ok(())
 }
 

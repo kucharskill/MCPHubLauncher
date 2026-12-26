@@ -316,7 +316,16 @@ impl<T: Transport<RoleServer>> Transport<RoleServer> for Logged<T> {
             if label != "logs" {
                 let mut row = json!({"event":if id.is_null(){"notification"}else{"request"},"id":id,"method":method,"tool":label,"requestBytes":size(&message)});
                 row.as_object_mut().unwrap().extend(tags);
-                event(row, || v);
+                event(row, || {
+                    if matches!(
+                        label.as_str(),
+                        "add_integration" | "edit_integration" | "get_integration"
+                    ) {
+                        Value::Null
+                    } else {
+                        v
+                    }
+                });
             }
         }
         Some(message)
@@ -340,10 +349,19 @@ impl<T: Transport<RoleServer>> Transport<RoleServer> for Logged<T> {
             let mut row = json!({"event":if id.is_some()||failed{"response"}else{"outgoing"},
                 "id":id,"tool":label,"durationMs":pending.as_ref().map(|(t,_,_)|t.elapsed().as_millis()),
                 "responseBytes":size(&message),"isError":failed});
-            if let Some((_, _, tags)) = pending {
-                row.as_object_mut().unwrap().extend(tags);
+            if let Some((_, _, tags)) = pending.as_ref() {
+                row.as_object_mut().unwrap().extend(tags.clone());
             }
-            event(row, || serde_json::to_value(&message).unwrap_or_default());
+            event(row, || {
+                if matches!(
+                    label,
+                    None | Some("get_integration" | "add_integration" | "edit_integration")
+                ) {
+                    Value::Null
+                } else {
+                    serde_json::to_value(&message).unwrap_or_default()
+                }
+            });
         }
         self.0.send(message)
     }

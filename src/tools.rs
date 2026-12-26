@@ -1,5 +1,5 @@
-use crate::{catalog, cli, hub::Hub};
-use reqwest::{Method, Url};
+use crate::{catalog, hub::Hub};
+use reqwest::Method;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
@@ -52,11 +52,10 @@ struct Invocation {
 }
 
 #[derive(Deserialize)]
-struct Add {
+#[serde(deny_unknown_fields)]
+struct Registration {
     server: String,
-    source: String,
-    description: String,
-    headers: Option<JsonObject>,
+    config: JsonObject,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(arguments: Option<JsonObject>) -> Result<T, String> {
@@ -77,101 +76,6 @@ pub(crate) fn server_name(name: &str) -> Result<&str, String> {
         return Ok(name);
     }
     Err("Use a server name of up to 80 ASCII letters, digits, hyphens or underscores".into())
-}
-
-fn package(value: &str, scoped: bool) -> bool {
-    let tail = value.strip_prefix('@').filter(|_| scoped).unwrap_or(value);
-    let (name, version) = tail.split_once('@').unwrap_or((tail, ""));
-    let component = |part: &str| {
-        part.as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-            && part
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
-    };
-    let valid_name = if value.starts_with('@') {
-        scoped
-            && name
-                .split_once('/')
-                .is_some_and(|(scope, name)| component(scope) && component(name))
-    } else {
-        component(name)
-    };
-    valid_name && value.len() <= 256 && (!tail.contains('@') || component(version))
-}
-
-fn descriptor(hub: &Hub, input: &Add) -> Result<Value, String> {
-    let source = input.source.as_str();
-    if input.headers.is_some()
-        && ["local:", "npm:", "uvx:"]
-            .iter()
-            .any(|p| source.starts_with(p))
-    {
-        return Err("headers require a Streamable HTTP URL".into());
-    }
-    let mut config = if let Some(alias) = source.strip_prefix("local:") {
-        hub.profile
-            .source(server_name(alias)?)
-            .map_err(|e| e.to_string())?
-            .filter(Value::is_object)
-            .ok_or_else(|| "No such local source in sources.json".to_owned())?
-    } else if let Some(spec) = source.strip_prefix("npm:") {
-        if !package(spec, true) {
-            return Err(
-                "Use an npm registry package name with an optional @version or @tag".into(),
-            );
-        }
-        json!({"type": "stdio", "command": "npx", "args": ["-y", "--prefer-online", spec]})
-    } else if let Some(spec) = source.strip_prefix("uvx:") {
-        if !package(spec, false) {
-            return Err("Use a Python registry package name with an optional @version".into());
-        }
-        json!({"type": "stdio", "command": "uvx", "args": [spec]})
-    } else {
-        let url =
-            Url::parse(source).map_err(|_| "Use npm:, uvx:, local: or a Streamable HTTP URL")?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.has_host()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(
-                "Use a Streamable HTTP URL without inline credentials or a fragment".into(),
-            );
-        }
-        let mut http = json!({"type": "streamable-http", "url": url.as_str()});
-        if let Some(headers) = &input.headers {
-            let mut seen = std::collections::HashSet::new();
-            for (name, value) in headers {
-                let key = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|_| "Invalid HTTP header name")?;
-                if matches!(
-                    key.as_str(),
-                    "host" | "content-length" | "transfer-encoding" | "connection"
-                ) || !seen.insert(key)
-                {
-                    return Err("Reserved or duplicate HTTP header".into());
-                }
-                value
-                    .as_str()
-                    .and_then(|v| reqwest::header::HeaderValue::from_str(v).ok())
-                    .ok_or("Invalid HTTP header value")?;
-            }
-            http["headers"] = Value::Object(headers.clone());
-        }
-        http
-    };
-    if input.description.trim().is_empty() || input.description.len() > 512 {
-        return Err("Provide a short server description (1 to 512 characters)".into());
-    }
-    if config["type"] == "stdio" || config.get("command").is_some() {
-        config["startOnDemand"] = json!(true);
-    }
-    config["enabled"] = json!(true);
-    config["description"] = json!(input.description);
-    Ok(config)
 }
 
 pub(crate) fn tool(
@@ -218,33 +122,34 @@ fn text(message: String) -> CallToolResponse {
 
 impl Gateway {
     fn inventory(&self, include_descriptions: bool) -> String {
-        let Ok(mut servers) = self.hub.profile.servers() else {
+        let Ok(servers) = self.hub.profile.servers() else {
             return "Cannot read integration prefixes.".into();
         };
-        let cli = cli::registry(&self.hub.profile);
-        if let Ok(entries) = &cli {
-            for (name, entry) in entries {
-                servers.insert(name.clone(), json!({"description":entry.description}));
-            }
+        let mut servers: Vec<_> = servers.into_iter().collect();
+        self.hub.usage.sort(&mut servers, None, |s| &s.0);
+        if !include_descriptions {
+            return format!(
+                "MCP integrations ({}): {}. Use get_tools with a prefix. Updated {:.0}",
+                servers.len(),
+                servers
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                jiff::Timestamp::now()
+            );
         }
         let count = servers.len();
         let lines = servers
             .into_iter()
             .map(|(name, config)| {
-                summary(
-                    &name,
-                    if include_descriptions {
-                        config["description"].as_str().unwrap_or_default()
-                    } else {
-                        ""
-                    },
-                )
+                summary(&name, config["description"].as_str().unwrap_or_default())
             })
             .collect();
         format!(
             "Available integration prefixes ({count})\n{}",
             numbered(lines)
-        ) + &cli.err().map(|e| format!("\nCLI: {e}")).unwrap_or_default()
+        )
     }
 
     fn modern(context: &RequestContext<RoleServer>) -> bool {
@@ -282,12 +187,11 @@ impl Gateway {
         vec![
             discovery,
             tool("call","Run a tool by its full name (prefix.name) with arguments from get_tools.",json!({"tool":{"type":"string"},"arguments":{"type":"object"}}),&["tool"]),
-            tool("add_mcp_as_integration", "Register an MCP integration and verify its live tool catalog. npm: and uvx: install and run the specified package. local: uses a source configured in the profile.",
-                json!({"server":server,"source":{"type":"string","description":"npm:<package>, uvx:<package>, local:<alias> or Streamable HTTP URL"},"description":{"type":"string"},
-                    "headers":{"type":"object","additionalProperties":{"type":"string"},"description":"Optional HTTP headers for URL sources only. Clients can record arguments. Keep secrets out of chat and use a local alias or the hub API for credentials."}}), &["server","source","description"])
-                .with_annotations(ToolAnnotations::new().destructive(false)),
+            tool("add_integration","Register an MCPHub server using its native config (command and args or url, optional env, headers and options).",json!({"server":server,"config":{"type":"object"}}),&["server","config"]),
+            tool("get_integration","Read native MCPHub config and status. May contain secrets.",json!({"server":server}),&["server"]).with_annotations(ToolAnnotations::new().read_only(true)),
+            tool("edit_integration","PUT full native MCPHub config. Start from get_integration and preserve hiddenValues for unchanged secrets.",json!({"server":server,"config":{"type":"object"}}),&["server","config"]).with_annotations(ToolAnnotations::new().destructive(true)),
             reload,
-            tool("remove_integration", "Remove a registered integration from this hub profile.",
+            tool("delete_integration", "Remove a registered integration from this hub profile.",
                 json!({"server":server}), &["server"])
                 .with_annotations(ToolAnnotations::new().destructive(true)),
             tool("logs","Recent launcher events across this profile, newest first. For the last day use hours=24. Pass nextBefore as before for older events.",json!({"prefix":{"type":"string","description":"Exact integration prefix"},"tool":{"type":"string","description":"Exact prefix.name"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":10},"hours":{"type":"integer","minimum":1,"maximum":24},"before":{"type":"string"}}),&[]).with_annotations(ToolAnnotations::new().read_only(true)),
@@ -319,11 +223,8 @@ impl Gateway {
         let mut pending = tokio::task::JoinSet::new();
         let mut catalogs = std::collections::BTreeMap::new();
         let enabled = self.hub.profile.servers().map_err(|e| e.to_string())?;
-        let local = cli::registry(&self.hub.profile);
         for prefix in &prefixes {
-            if !enabled.contains_key(server_name(prefix)?)
-                && !local.as_ref().map_err(Clone::clone)?.contains_key(prefix)
-            {
+            if !enabled.contains_key(server_name(prefix)?) {
                 return Err(format!("Missing or disabled integration: {prefix}"));
             }
             if catalogs.insert(prefix.clone(), Vec::new()).is_some() {
@@ -333,16 +234,8 @@ impl Gateway {
         for prefix in catalogs.keys().cloned() {
             let hub = self.hub.clone();
             let session = self.session;
-            let definitions = local
-                .as_ref()
-                .ok()
-                .and_then(|r| r.get(&prefix))
-                .map(cli::Entry::tools);
             pending.spawn(async move {
-                let result = match definitions {
-                    Some(items) => Ok((items, "cli")),
-                    None => catalog::get(hub, session, prefix.clone()).await,
-                };
+                let result = catalog::get(hub, session, prefix.clone()).await;
                 (prefix, result)
             });
         }
@@ -350,6 +243,9 @@ impl Gateway {
         while let Some(done) = pending.join_next().await {
             let (prefix, result) = done.map_err(|_| "Catalog lookup stopped")?;
             let (mut entries, source) = result.map_err(|e| format!("{prefix}: {e}"))?;
+            self.hub
+                .usage
+                .sort(&mut entries, Some(&prefix), |t| t.name.as_ref());
             for t in &mut entries {
                 t.name = format!("{prefix}.{}", t.name).into();
             }
@@ -437,21 +333,11 @@ impl Gateway {
             "call" => {
                 let invocation: Invocation = parse(params.arguments)?;
                 let (server, name) = split_name(&invocation.tool)?;
-                let key = match self.hub.profile.catalog_key(server) {
-                    Ok(key) => key,
-                    Err(error) => {
-                        let entries = cli::registry(&self.hub.profile)?;
-                        let entry = entries.get(server).ok_or_else(|| error.to_string())?;
-                        return entry
-                            .run(
-                                &self.hub.profile,
-                                &invocation.tool,
-                                name,
-                                invocation.arguments,
-                            )
-                            .await;
-                    }
-                };
+                let (key, server_count) = self
+                    .hub
+                    .profile
+                    .catalog_context(server)
+                    .map_err(|e| e.to_string())?;
                 self.hub.ready().await?;
                 let client = timeout(
                     catalog::HTTP_TIMEOUT,
@@ -497,28 +383,71 @@ impl Gateway {
                         json!(tool.input_schema)
                     )));
                 }
+                if matches!(&response,CallToolResponse::Complete(r) if r.is_error != Some(true)) {
+                    let count = self.hub.usage.tool_count(&key, || {
+                        catalog::snapshot(&self.hub, &key)
+                            .map(|v| v.len())
+                            .unwrap_or_default()
+                    });
+                    self.hub.usage.record(server, name, server_count, count);
+                }
                 Ok(response)
             }
-            "add_mcp_as_integration" => {
-                let input: Add =
-                    parse(params.arguments).map_err(|_| "Invalid integration parameters")?;
-                let server = server_name(&input.server)?;
-                if cli::registry(&self.hub.profile).is_ok_and(|r| r.contains_key(server)) {
-                    return Err("Prefix already configured in cli_settings.json".into());
-                }
-                let config = descriptor(&self.hub, &input)?;
+            "get_integration" => {
+                let target: Target = parse(params.arguments)?;
+                let server = server_name(&target.server)?;
                 self.hub.ready().await?;
-                self.hub
+                let mut reply = self
+                    .hub
                     .api(
-                        Method::POST,
-                        "/api/servers",
-                        Some(json!({"name":server,"config":config})),
+                        Method::GET,
+                        &format!("/api/servers/{server}"),
+                        None,
                         catalog::HTTP_TIMEOUT,
                     )
                     .await?;
-                let tools =
-                    catalog::verify_change(&self.hub, self.session, server, "added").await?;
-                self.change_result(server, "added", tools.len())
+                let data = reply["data"].as_object_mut().ok_or("Missing server data")?;
+                data.retain(|key, _| matches!(key.as_str(), "name" | "status" | "config"));
+                Ok(CallToolResponse::Complete(CallToolResult::structured(
+                    reply["data"].take(),
+                )))
+            }
+            "add_integration" | "edit_integration" => {
+                let input: Registration = parse(params.arguments)?;
+                let server = server_name(&input.server)?;
+                let config = input.config;
+                let (method, path, body, status) = if params.name == "add_integration" {
+                    (
+                        Method::POST,
+                        "/api/servers".to_owned(),
+                        json!({"name":server,"config":config}),
+                        "added",
+                    )
+                } else {
+                    (
+                        Method::PUT,
+                        format!("/api/servers/{server}"),
+                        json!({"config":config}),
+                        "edited",
+                    )
+                };
+                self.hub.ready().await?;
+                self.hub
+                    .api(method, &path, Some(body), catalog::HTTP_TIMEOUT)
+                    .await?;
+                if !self
+                    .hub
+                    .profile
+                    .servers()
+                    .map_err(|e| e.to_string())?
+                    .contains_key(server)
+                {
+                    return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                        json!({"server":server,"status":status,"enabled":false}),
+                    )));
+                }
+                let tools = catalog::verify_change(&self.hub, self.session, server, status).await?;
+                self.change_result(server, status, tools.len())
             }
             "reload_integration" => {
                 let args = params.arguments.unwrap_or_default();
@@ -532,18 +461,12 @@ impl Gateway {
                 }
                 let target: Target = parse(Some(args))?;
                 let server = server_name(&target.server)?;
-                if cli::registry(&self.hub.profile).is_ok_and(|r| r.contains_key(server)) {
-                    return Err("CLI definitions are read from cli_settings.json on each request. Edit that file directly.".into());
-                }
                 let tools = catalog::reload(&self.hub, self.session, server).await?;
                 self.change_result(server, "reloaded", tools.len())
             }
-            "remove_integration" => {
+            "delete_integration" => {
                 let target: Target = parse(params.arguments)?;
                 let server = server_name(&target.server)?;
-                if cli::registry(&self.hub.profile).is_ok_and(|r| r.contains_key(server)) {
-                    return Err("CLI definitions are read from cli_settings.json on each request. Edit that file directly.".into());
-                }
                 self.hub.ready().await?;
                 self.hub
                     .api(
@@ -579,11 +502,7 @@ impl ServerHandler for Gateway {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_protocol_version(ProtocolVersion::LATEST)
-            .with_instructions(format!(
-                "get_tools({{}}) result at startup (prefixes only, {:.0})\n{}",
-                jiff::Timestamp::now(),
-                self.inventory(false)
-            ))
+            .with_instructions(self.inventory(false))
     }
 
     async fn list_tools(

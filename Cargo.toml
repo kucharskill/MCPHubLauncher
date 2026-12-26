@@ -10,7 +10,6 @@ repository = "https://github.com/kucharskill/MCPHubSTDIO"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-process-wrap = { version = "11", features = ["tokio1"] }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["base64", "client", "server", "transport-io", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }

@@ -179,20 +179,17 @@ impl Profile {
         Ok(servers)
     }
 
-    pub fn source(&self, alias: &str) -> io::Result<Option<Value>> {
-        match read_json::<BTreeMap<String, Value>>(&self.dir.join("sources.json")) {
-            Ok(entries) => Ok(entries.get(alias).cloned()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+    pub fn catalog_key(&self, server: &str) -> io::Result<String> {
+        self.catalog_context(server).map(|(key, _)| key)
     }
 
-    pub fn catalog_key(&self, server: &str) -> io::Result<String> {
-        let config = self
-            .servers()?
+    pub fn catalog_context(&self, server: &str) -> io::Result<(String, usize)> {
+        let mut servers = self.servers()?;
+        let count = servers.len();
+        let config = servers
             .remove(server)
             .ok_or_else(|| io::Error::other("The requested MCP is missing or disabled"))?;
-        catalog_key(server, config)
+        Ok((catalog_key(server, config)?, count))
     }
 }
 

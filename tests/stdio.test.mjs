@@ -19,9 +19,11 @@ const info = { name: 'test-client', version: '1.0.0' };
 const starterTools = [
   'get_tools',
   'call',
-  'add_mcp_as_integration',
+  'add_integration',
+  'get_integration',
+  'edit_integration',
   'reload_integration',
-  'remove_integration',
+  'delete_integration',
   'logs',
 ];
 const testRoot = resolve(process.env.HUB_TEST_ROOT ?? '.tmp/test');
@@ -213,11 +215,10 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     await writeFile(settings, JSON.stringify(cfg));
     const before = Date.now();
     const discovery = await c.request('server/discover');
-    const [header, ...inventory] = discovery.instructions.split('\n');
-    const stamp = header.match(/^get_tools\(\{\}\) result at startup \(prefixes only, (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\)$/);
+    const header = discovery.instructions;
+    const stamp = header.match(/^MCP integrations \(2\): catalog_only, echo\. Use get_tools with a prefix\. Updated (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$/);
     assert.ok(stamp, header);
     assert.ok(Date.parse(stamp[1]) >= before - 1000 && Date.parse(stamp[1]) <= Date.now());
-    assert.equal(inventory.join('\n'), 'Available integration prefixes (2)\n[02] `catalog_only`\n[01] `echo`');
     const { tools } = await c.request('tools/list');
     assert.deepEqual(tools.map(tool => tool.name), starterTools);
     assert.match(tools[0].description, /^Pass known prefixes directly/);
@@ -282,24 +283,18 @@ test('local discovery, background refresh and bounded catalog retries', async ()
       assert.match(refused.content[0].text,/Nothing stopped/);
       assert.equal(hubPid(port),process.pid);
     }
-    const schema = tools.find(t => t.name === 'add_mcp_as_integration').inputSchema;
-    assert.equal(schema.properties.headers.additionalProperties.type, 'string');
-    assert.ok(!schema.required.includes('headers'));
-    const add = (headers, source = 'https://example.org/mcp') =>
-      c.call('add_mcp_as_integration', {server:'example', description:'Fixture', source, headers});
-    for (const invalid of [{'bad name':'value'}, {Test:'a\r\nb'}, {Host:'override'}, {X:'a', x:'b'}, {Test:23}]) {
-      assert.equal((await add(invalid)).isError, true);
-    }
-    assert.equal((await add({X:'a'}, 'npm:example')).isError, true);
-    assert.equal(registration, undefined);
+    const schema = tools.find(t => t.name === 'add_integration').inputSchema;
+    assert.deepEqual(schema.required,['server','config']);
+    const add = headers => c.call('add_integration',{server:'example',config:{type:'streamable-http',url:'https://example.org/mcp',headers}});
     const headers = {'X-Test':'never-log-header',Authorization:'Bearer never-log-header',Cookie:'id=never-log-header'};
     assert.equal((await add(headers)).isError, true); // Fixture rejects the POST after capturing it.
     assert.deepEqual(registration.config.headers, headers);
     const recorded = await readFile(join(page.folder,page.events[0].file.replace('.jsonl','.trace.jsonl')),'utf8');
     assert.doesNotMatch(recorded, /never-log-header/);
-    assert.match(recorded, /"headers":"\[redacted\]"/);
+    assert.equal(existsSync(join(dir,'usage.json')),false);
     await c.close(true);
 
+    assert.equal(existsSync(join(dir,'usage.json')),false);
     state = 'cold';
     replacement = client(dir, port, { MCPHUB_STDIO_REPLY_TIMEOUT_MS: '300' });
     await replacement.open(legacy);
@@ -404,9 +399,14 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     const missing = await replacement.call('get_tools', {tools:['echo.unknown']});
     assert.equal(missing.isError, true);
     assert.match(missing.content[0].text, /echo.unknown/);
+    assert.match(brief.content[0].text,/echo.second[\s\S]*echo.other/);
+    assert.match((await replacement.call('get_tools')).content[0].text,/echo[\s\S]*catalog_only/);
+    await replacement.close(true);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,'usage.json'),'utf8')),{echo:{score:1,tools:{second:1}}});
     const disabled = client(dir, port, { MCPHUB_STDIO_LOG: 'off' });
     try {
       await disabled.open();
+      assert.match((await disabled.call("get_tools")).content[0].text,/echo[\s\S]*catalog_only/);
       const status = JSON.parse((await disabled.call('logs')).content[0].text);
       assert.ok(!status.enabled && !status.full);
     } finally {
@@ -455,10 +455,8 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     await Promise.all([a.open(), b.open(legacy)]);
     assert.deepEqual((await a.request('tools/list')).tools.map(tool => tool.name), starterTools);
     assert.deepEqual((await b.request('tools/list')).tools.map(tool => tool.name), starterTools);
-    await writeFile(join(dir, 'sources.json'), JSON.stringify({
-      fixture: { type: 'stdio', instructions: 'Use echo once.', env: { KEEP_ME: 'original' }, command: process.execPath, args: [fileURLToPath(new URL('./fixture.mjs', import.meta.url))] },
-    }));
-    const added = await a.call('add_mcp_as_integration', { server: 'echo', source: 'local:fixture', description: 'Legacy echo' }, 150000);
+    const config = { type:'stdio', enabled:true, startOnDemand:true, description:'Legacy echo', instructions:'Use echo once.', env:{KEEP_ME:'original'}, command:process.execPath, args:[fileURLToPath(new URL('./fixture.mjs', import.meta.url))] };
+    const added = await a.call('add_integration', { server:'echo', config }, 150000);
     assert.equal(added.isError, false, JSON.stringify(added));
     assert.equal(added.structuredContent.liveTools, 1);
     const single = await a.call('get_tools', { tools: ['echo.echo'] });
@@ -548,7 +546,15 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
       const after = await b.call('get_tools',{tools:['echo.echo']},30000);
       assert.equal(after.structuredContent?.catalogSource,'live');
     }
-    const removed = await b.call('remove_integration', { server: 'echo' });
+    const current=await b.call('get_integration',{server:'echo'});
+    assert.equal(current.structuredContent.config.command,process.execPath);
+    assert.equal(current.structuredContent.tools,undefined);
+    const edited=await b.call('edit_integration',{server:'echo',config:{...current.structuredContent.config,description:'Edited echo',env:{KEEP_ME:'changed'}}},30000);
+    assert.equal(edited.isError,false,JSON.stringify(edited));
+    const saved=JSON.parse(await readFile(join(dir,'mcp_settings.json'),'utf8')).mcpServers.echo;
+    assert.equal(saved.env.KEEP_ME,'changed');
+    assert.equal(saved.description,'Edited echo');
+    const removed = await b.call('delete_integration', { server: 'echo' });
     assert.equal(removed.structuredContent.status, 'removed', JSON.stringify(removed));
   } finally {
     await http?.close();
@@ -568,147 +574,6 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     }
   }
 });
-test('CLI inventory, execution, cache, cancellation and scoped diagnostics', async () => {
-  const dir = await profile();
-  const server = createServer((req, res) => res.writeHead(200, {
-    'Content-Type': 'application/json',
-  }).end(JSON.stringify({nodeId:'fixture',appliedVersion:0,status:'ready'})));
-  const port = await listen(server);
-  const c = client(dir, port);
-  const file = join(dir, 'cli_settings.json');
-  const js = join(dir, 'echo script.cjs');
-  await writeFile(js, `
-    const fs = require('node:fs');
-    if(process.argv[2]==='slow'){
-      const child=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore',windowsHide:true});
-      if(process.env.MARKER)fs.writeFileSync(process.env.MARKER,JSON.stringify([process.pid,child.pid]));
-      setTimeout(()=>{},30000);
-    }
-    if(process.argv[2]==='fail') {console.error('test error');process.exitCode=2}
-    console.log(JSON.stringify({pid:process.pid,cwd:process.cwd(),input:fs.readFileSync(0,'utf8'),
-      args:process.argv.slice(2),test:process.env.CLI_TEST}));
-  `);
-  const fixture=(...args)=>({command:process.execPath,args:[js,...args]});
-  const config = {
-    example: { description:'Local example', commands:{
-        native_cli:{description:'Run',...fixture(),native:true},
-        help:{description:'Usage',...fixture('--help'),env:{CLI_TEST:'default'},cacheTtlSec:60,timeoutMs:10000},
-        fail:{description:'Fail',...fixture('fail'),cacheTtlSec:60},
-        slow:{description:'Timeout',...fixture('slow')},
-        version:{description:'Version',command:'node',args:['--version']},
-      }},
-    other: {description:'Other',commands:{version:{description:'Version',command:process.execPath,args:['--version']}}},
-  };
-  const exec = (tool, args={}) => c.call('call', {tool,arguments:args});
-  const data = result => {
-    assert.equal(result.isError,false,JSON.stringify(result));
-    return JSON.parse(result.content[0].text);
-  };
-  const echo = async (...args)=>JSON.parse(data(await exec(...args)).stdout);
-  try {
-    await writeFile(file, JSON.stringify(config));
-    await c.open();
-    assert.match((await c.call('get_tools')).content[0].text,/example.*Local example/);
-    const list=await c.call('get_tools',{prefix:['example','other']});
-    assert.match(list.content[0].text,/example.native_cli/);
-    assert.doesNotMatch(list.content[0].text,/other.native_cli/);
-    const names=['example.help','example.native_cli'];
-    const defs=(await c.call('get_tools',{tools:names})).structuredContent.tools;
-    assert.deepEqual(defs.map(t=>t.inputSchema.required),[[],['args']]);
-    assert.deepEqual(defs.map(t=>t.inputSchema.properties.timeoutMs.default),[10000,7400000]);
-    const version=data(await exec('example.version'));
-    assert.match(version.stdout,/^v/);
-    assert.equal(version.commandLine,undefined);
-    const first=await echo('example.help');
-    assert.equal(first.test,'default');
-    assert.deepEqual(first.args,['--help']);
-    config.example.commands.help.includeCommandLine=true;
-    await writeFile(file, JSON.stringify(config));
-    const cached=data(await exec('example.help',{timeoutMs:8000}));
-    assert.deepEqual(JSON.parse(cached.stdout),first);
-    assert.ok(cached.commandLine.endsWith("echo script.cjs' --help"));
-    const changed=await echo('example.help',{env:{CLI_TEST:'changed'},stdin:'abc',cwd:dir});
-    assert.equal(changed.input,'abc');
-    assert.equal(changed.cwd,dir);
-    assert.equal(changed.test,'changed');
-    const args=['--help','a b','a&b','%PATH%','"quotes"'];
-    assert.deepEqual((await echo('example.native_cli',{args})).args,args);
-    await echo('example.native_cli',{args});
-    assert.match(data(await exec('other.version')).stdout,/^v/);
-    for(const [name,input] of [['other.native_cli',{args}],['example.help',{args}],['example.native_cli',{}],['example.help',{cwd:'.'}]]){
-      assert.equal((await exec(name,input)).isError,true);
-    }
-    for(let i=0;i<2;i++){
-      const failure=await exec('example.fail');
-      assert.equal(failure.isError,true);
-      assert.equal(JSON.parse(failure.content[0].text).exitCode,2);
-    }
-    assert.match((await exec('example.slow',{timeoutMs:250})).content[0].text,/timed out/);
-    const logs=async query=>data(await c.call('logs',{limit:100,...query})).events;
-    const scoped=await logs({prefix:'example'});
-    assert.deepEqual(scoped.filter(e=>e.event==='cli.resolve'&&e.tool==='example.help').map(e=>e.timeoutMs).sort(),[10000,10000,8000]);
-    assert.equal(scoped.filter(e=>e.event==='cache.hit').length,1);
-    assert.equal(scoped.filter(e=>e.tool==='example.fail'&&e.event==='cli.start').length,2);
-    assert.ok(!scoped.some(e=>e.tool?.startsWith('other.')));
-    const [slow]=scoped.filter(e=>e.event==='cli.start'&&e.tool==='example.slow');
-    assert.throws(()=>process.kill(slow.childPid,0),{code:'ESRCH'});
-    const native=await logs({tool:'example.native_cli'});
-    assert.deepEqual(await logs({tool:'example.native_cli'}),native);
-    assert.equal(native.filter(e=>e.event==='cli.start').length,2);
-    assert.ok(native.some(e=>e.event==='response' && e.tools?.includes('example.native_cli')));
-    assert.deepEqual(await logs({prefix:'exam'}),[]);
-    assert.equal((await logs({prefix:'other',limit:1}))[0].tool,'other.native_cli');
-    const marker=join(dir,'started.json');
-    const pending=exec('example.slow',{env:{MARKER:marker}}).catch(()=>{});
-    await eventually(()=>existsSync(marker));
-    const tree=JSON.parse(await readFile(marker,'utf8'));
-    c.cancelLast();
-    await eventually(()=>tree.every(pid=>{
-      try{process.kill(pid,0);return false}catch(e){return e.code==='ESRCH'}
-    }));
-    await pending;
-    const nested=join(data(await c.call('logs')).folder,'history');
-    await mkdir(nested);
-    await writeFile(join(nested,'123_20260101010101.jsonl'),JSON.stringify({time:new Date().toISOString(),tool:'archived.tool'})+'\n');
-    assert.equal((await logs({prefix:'archived'})).length,1);
-    config.example.commands.help.cacheTtlSec=1;
-    await writeFile(file,JSON.stringify(config));
-    await delay(1050);
-    assert.notEqual((await echo('example.help')).pid,first.pid);
-    config.example.commands.help.args=[js,'--version'];
-    await writeFile(file, JSON.stringify(config));
-    assert.deepEqual((await echo('example.help')).args,['--version']);
-    config.example.commands.native_cli={description:'Run primary',...fixture('primary'),native:true,includeCommandLine:true};
-    config.example.commands.probe={description:'Run probe',...fixture('probe'),native:true};
-    await writeFile(file,JSON.stringify(config));
-    const both=['example.native_cli','example.probe'];
-    const preview=data(await exec(both[0],{args:["a b","it's",""],env:{CLI_TEST:"private"},stdin:"private"}));
-    assert.ok(preview.commandLine.endsWith("echo script.cjs' primary 'a b' 'it''s' ''"));
-    assert.ok(!preview.commandLine.includes("private"));
-    const entries=(await c.call('get_tools',{tools:both})).structuredContent.tools;
-    assert.deepEqual(entries.map(t=>t.description),['Run primary','Run probe']);
-    assert.deepEqual(entries.map(t=>t.inputSchema.required),[['args'],['args']]);
-    assert.deepEqual((await echo(both[0],{args})).args,['primary',...args]);
-    assert.deepEqual((await echo(both[1],{args})).args,['probe',...args]);
-    assert.equal((await exec(both[1])).isError,true);
-    config.example.commands.probe.cacheTtlSec=60;
-    await writeFile(file,JSON.stringify(config));
-    assert.equal((await exec(both[1],{args})).isError,true);
-    delete config.example.commands.probe.cacheTtlSec;
-    await writeFile(file,JSON.stringify(config));
-    const settings=join(dir,'mcp_settings.json');
-    const cfg=JSON.parse(await readFile(settings,'utf8'));
-    cfg.mcpServers.example={enabled:false};
-    await writeFile(settings,JSON.stringify(cfg));
-    assert.equal((await exec('example.help')).isError,true);
-    assert.doesNotMatch((await c.call('get_tools')).content[0].text,/Local example/);
-  } finally {
-    await c.close(true);
-    server.closeAllConnections();
-    server.close();
-  }
-});
-
 function httpClient(dir, port, preferred = 31322) {
   const child = spawn(binary, ['--http-only', '--port', String(port), '--profile-dir', dir, '--http-port', String(preferred)], {
     env: { ...env, TEMP: dir, TMP: dir, TMPDIR: dir, MCPHUB_STDIO_LOG: 'off' },
