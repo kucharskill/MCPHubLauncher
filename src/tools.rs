@@ -120,26 +120,64 @@ fn text(message: String) -> CallToolResponse {
     CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::text(message)]))
 }
 
+enum Inventory {
+    Server,
+    Discovery,
+    Directory,
+}
+
 impl Gateway {
-    fn inventory(&self, include_descriptions: bool) -> String {
+    fn inventory(&self, view: Inventory) -> String {
         let Ok(servers) = self.hub.profile.servers() else {
             return "Cannot read integration prefixes.".into();
         };
         let mut servers: Vec<_> = servers.into_iter().collect();
         self.hub.usage.sort(&mut servers, None, |s| &s.0);
-        if !include_descriptions {
-            return format!(
-                "MCP integrations ({}): {}. Use get_tools with a prefix. Updated {:.0}",
-                servers.len(),
-                servers
-                    .iter()
-                    .map(|(name, _)| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                jiff::Timestamp::now()
-            );
-        }
         let count = servers.len();
+        if !matches!(view, Inventory::Directory) {
+            let names = servers
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let list = if names.is_empty() {
+                String::new()
+            } else {
+                format!(": {names}")
+            };
+            let updated = jiff::Timestamp::now();
+            if matches!(view, Inventory::Server) {
+                return format!(
+                    "get_tools({{}}) lists all {count} integrations{list}. Updated {updated:.0}"
+                );
+            }
+            let mut description =
+                format!("Available integrations ({count}){list}. Updated {updated:.0}\n\n");
+            if let Some((prefix, config)) = servers.into_iter().next() {
+                let example = json!({"prefix":prefix});
+                description.push_str(&format!(
+                    "get_tools({example}) lists tools and descriptions.\n"
+                ));
+                // Only use the leading integration's existing snapshot. Never wake a server for examples.
+                let mut tools = crate::profile::catalog_key(&prefix, config)
+                    .ok()
+                    .and_then(|key| catalog::snapshot(&self.hub, &key))
+                    .unwrap_or_default();
+                self.hub
+                    .usage
+                    .sort(&mut tools, Some(&prefix), |t| t.name.as_ref());
+                if let Some(tool) = tools.first() {
+                    let example = json!({"tools":[format!("{prefix}.{}",tool.name)]});
+                    description.push_str(&format!("get_tools({example}) returns input schemas.\n"));
+                } else {
+                    description.push_str(
+                        "Pass selected prefix.name strings in tools to get input schemas.\n",
+                    );
+                }
+            }
+            description.push_str("get_tools({}) lists all integrations and descriptions.\n\nUse known prefixes directly. Multiple prefixes and tools are supported as arrays. Request schemas only for selected tools before calling them.");
+            return description;
+        }
         let lines = servers
             .into_iter()
             .map(|(name, config)| {
@@ -158,11 +196,9 @@ impl Gateway {
             .is_some_and(|v| !v.has_initialize())
     }
 
-    fn definitions(context: &RequestContext<RoleServer>) -> Vec<Tool> {
+    fn definitions(&self, context: &RequestContext<RoleServer>) -> Vec<Tool> {
         let server = json!({"type":"string","description":"Integration name"});
-        let mut description = String::from(
-            "Pass known prefixes directly in prefix (string or array) to list tool names and descriptions. Skip get_tools({}) unless you need integration descriptions or an updated list. Pass tools (array of prefix.name strings) for just the schemas you need.",
-        );
+        let mut description = self.inventory(Inventory::Discovery);
         if Self::modern(context) {
             description.push_str(" For targeted schemas read response.structuredContent.tools.");
         }
@@ -343,7 +379,7 @@ impl Gateway {
                 .map(text),
             "get_tools" => {
                 if params.arguments.as_ref().is_none_or(JsonObject::is_empty) {
-                    return Ok(text(self.inventory(true)));
+                    return Ok(text(self.inventory(Inventory::Directory)));
                 }
                 self.discover(parse(params.arguments)?, context).await
             }
@@ -499,7 +535,7 @@ impl Gateway {
                 self.hub.profile.backup().await;
                 self.hub.jobs.apply(server, &Value::Null, false).await?;
                 Ok(CallToolResponse::Complete(CallToolResult::structured(
-                    json!({"server":server,"status":"removed","directory":self.inventory(true)}),
+                    json!({"server":server,"status":"removed","directory":self.inventory(Inventory::Directory)}),
                 )))
             }
             _ => Err("Unknown or unavailable MCPHubLauncher tool".into()),
@@ -544,7 +580,7 @@ impl Gateway {
     ) -> Result<CallToolResponse, String> {
         Ok(CallToolResponse::Complete(CallToolResult::structured(
             json!({
-                "server":server,"status":status,"liveTools":count,"directory":self.inventory(true)
+                "server":server,"status":status,"liveTools":count,"directory":self.inventory(Inventory::Directory)
             }),
         )))
     }
@@ -554,7 +590,7 @@ impl ServerHandler for Gateway {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_protocol_version(ProtocolVersion::LATEST)
-            .with_instructions(self.inventory(false))
+            .with_instructions(self.inventory(Inventory::Server))
     }
 
     async fn list_tools(
@@ -562,7 +598,7 @@ impl ServerHandler for Gateway {
         _: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(Self::definitions(&context)))
+        Ok(ListToolsResult::with_all_items(self.definitions(&context)))
     }
 
     async fn call_tool(
