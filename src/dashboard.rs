@@ -25,6 +25,7 @@ pub(crate) struct State {
     pub(crate) sequence: u64,
     pub(crate) hits: u64,
     pub(crate) misses: u64,
+    pub(crate) last_known: u64,
     pub(crate) resources: String,
     integrations: Option<usize>,
 }
@@ -69,8 +70,13 @@ fn update(f: impl FnOnce(&mut State)) {
         f(&mut state.lock().unwrap());
     }
 }
-pub fn cache(hit: bool) {
-    update(|s| if hit { s.hits += 1 } else { s.misses += 1 })
+pub fn cache(event: &str) {
+    update(|s| match event {
+        "cache.hit" => s.hits += 1,
+        "cache.miss" => s.misses += 1,
+        "cache.last_known" => s.last_known += 1,
+        _ => {}
+    })
 }
 
 pub struct Activity(Option<(String, Instant)>);

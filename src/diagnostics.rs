@@ -121,10 +121,11 @@ fn event(mut summary: Value, details: impl FnOnce() -> Value) {
 }
 
 pub fn record(summary: Value) {
-    match summary.get("event").and_then(Value::as_str) {
-        Some("cache.hit") => crate::dashboard::cache(true),
-        Some("cache.miss") => crate::dashboard::cache(false),
-        _ => {}
+    if let Some(name) = summary["event"]
+        .as_str()
+        .filter(|n| n.starts_with("cache."))
+    {
+        crate::dashboard::cache(name);
     }
     event(summary, || Value::Null)
 }

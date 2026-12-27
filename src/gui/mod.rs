@@ -260,7 +260,10 @@ fn run(port: u16, hub: Hub) -> w::AnyResult<()> {
             "Waiting for connection".into()
         };
         let uptime = format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60);
-        let cache = format!("{} hits   /   {} misses", state.hits, state.misses);
+        let cache = format!(
+            "{} hits / {} misses / {} last_known",
+            state.hits, state.misses, state.last_known
+        );
         let info =
             format!("MCPHub     {backend}          Uptime   {uptime}          Cache   {cache}");
         status.hwnd().SetWindowText(&info)?;

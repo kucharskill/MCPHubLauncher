@@ -64,7 +64,6 @@ struct Entry {
 #[derive(Deserialize, Serialize)]
 pub struct Catalog {
     pub tools: Vec<Tool>,
-    ttl_ms: Option<u64>,
 }
 
 pub fn snapshot(hub: &Hub, key: &str) -> Option<Vec<Tool>> {
@@ -82,10 +81,10 @@ fn now() -> u64 {
 }
 
 fn fresh(entry: &Entry) -> bool {
-    let cap = REFRESH_MAX_AGE.as_millis() as u64;
+    // This local profile uses a single hub identity. Cache only the catalog, never calls.
     now()
         .checked_sub(entry.updated)
-        .is_some_and(|age| age < entry.catalog.ttl_ms.unwrap_or(cap).min(cap))
+        .is_some_and(|age| age < REFRESH_MAX_AGE.as_millis() as u64)
 }
 
 const DISABLED: &str = "Integration disabled. Inform the user and check the configuration.";
@@ -187,7 +186,6 @@ async fn fetch_catalog(hub: &Hub, session: Uuid, server: &str) -> Result<Option<
         }
         return Ok(Some(Catalog {
             tools: merged.items,
-            ttl_ms: merged.ttl_ms,
         }));
     }
 }
@@ -303,23 +301,37 @@ pub async fn get(
         .map_err(|e| e.to_string())?;
     let path = hub.profile.dir.join("catalog").join(format!("{key}.json"));
     let cached = read_json::<Entry>(&path).ok();
-    let hit = cached.as_ref().filter(|e| hub.verified() && fresh(e));
-    crate::diagnostics::record(
-        serde_json::json!({"event":if hit.is_some() {"cache.hit"}else{"cache.miss"},"server":server,"key":key,"ageMs":cached.as_ref().map(|e|now().saturating_sub(e.updated)),"ttlMs":cached.as_ref().and_then(|e|e.catalog.ttl_ms).unwrap_or(u64::MAX).min(REFRESH_MAX_AGE.as_millis() as u64)}),
-    );
-    if let Some(entry) = hit {
+    let age = cached.as_ref().and_then(|e| now().checked_sub(e.updated));
+    let record = |event: &str| {
+        crate::diagnostics::record(serde_json::json!({
+            "event": event, "server": server, "key": key, "ageMs": age,
+            "ttlMs": REFRESH_MAX_AGE.as_millis()
+        }));
+    };
+    if let Some(entry) = cached.as_ref().filter(|e| hub.verified() && fresh(e)) {
+        record("cache.hit");
         return Ok((entry.catalog.tools.clone(), "cache"));
     }
     let previous = cached.as_ref().map(|entry| entry.updated);
-    let mut refresh =
-        tokio::spawn(async move { refresh(&hub, session, &server, &key, &path, previous).await });
+    let mut refresh = tokio::spawn({
+        let server = server.clone();
+        let key = key.clone();
+        async move { refresh(&hub, session, &server, &key, &path, previous).await }
+    });
     if let Some(entry) = cached {
-        return match timeout(CACHE_WAIT, &mut refresh).await {
+        let result = match timeout(CACHE_WAIT, &mut refresh).await {
             Ok(Ok(Ok(tools))) => Ok((tools, "live")),
             Ok(Ok(Err(e))) if matches!(e.as_str(), AUTH | FAILED | DISABLED) => Err(e),
             _ => Ok((entry.catalog.tools, "last_known")),
         };
+        record(if matches!(result, Ok((_, "last_known"))) {
+            "cache.last_known"
+        } else {
+            "cache.miss"
+        });
+        return result;
     }
+    record("cache.miss");
     refresh
         .await
         .map_err(|_| "Tool catalog refresh stopped".to_owned())?
@@ -333,6 +345,12 @@ pub async fn verify_change(
     status: &str,
 ) -> Result<Vec<Tool>, String> {
     let key = hub.profile.catalog_key(server).map_err(|e| e.to_string())?;
+    let path = hub.profile.dir.join("catalog").join(format!("{key}.json"));
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
     let catalog = live(hub, session, server)
         .await
         .map_err(|error| format!("{server} was {status}, but live verification failed: {error}"))?;
@@ -342,6 +360,6 @@ pub async fn verify_change(
         updated: now(),
         catalog,
     };
-    write_json(&dir.join(format!("{key}.json")), &entry).map_err(|e| e.to_string())?;
+    write_json(&path, &entry).map_err(|e| e.to_string())?;
     Ok(entry.catalog.tools)
 }

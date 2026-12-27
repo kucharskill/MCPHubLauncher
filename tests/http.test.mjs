@@ -263,8 +263,13 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.equal(guided.content[0].text.split('Use echo once.').length,2);
     assert.deepEqual(guided.structuredContent.tools, original.structuredContent.tools);
     assert.deepEqual(await c.call('get_tools'), directory);
-    // This fixture sets ttlMs to zero, so each explicit lookup refreshes once.
-    assert.equal(listRequests, 3);
+    // The local profile reuses a catalog even with upstream ttlMs: 0.
+    assert.equal(guided.structuredContent.catalogSource, 'cache');
+    assert.equal(listRequests, 1);
+    const cacheEvents = async () => (await readFile(join(page.folder,page.events[0].file),'utf8'))
+      .trim().split('\n').map(line=>JSON.parse(line)).filter(e=>e.event.startsWith('cache.'));
+    assert.deepEqual((await cacheEvents()).map(e=>e.event), ['cache.miss','cache.hit','cache.hit']);
+    assert.ok((await cacheEvents()).every(e=>e.ttlMs===600000));
     if(process.platform==='win32'){
       const refused=await c.call('reload_integration',{all:true});
       assert.equal(refused.isError,true);
@@ -296,7 +301,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.deepEqual(JSON.parse(fallback.content[0].text), fallback.structuredContent);
     assert.deepEqual(fallback.structuredContent.tools, catalogResponse('first').tools.map(t => ({ ...t, name: 'echo.' + t.name })));
     assert.deepEqual(fallback.structuredContent.instructions, {echo:'Use echo once.'});
-    assert.equal(listRequests, 3);
+    assert.equal(listRequests, 1);
     state = 'blocked';
     catalogName = 'second';
     await eventually(() => releaseList);
@@ -311,7 +316,17 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.equal(backendCalls, 1);
 
     // Empty catalogs need a status check. A failed lookup must not trigger tools/call.
+    async function expireOtherCatalogs() {
+      for (const file of await readdir(cacheDir)) {
+        const path = join(cacheDir, file);
+        if (!file.endsWith('.json') || path === cachedPath) continue;
+        const entry = JSON.parse(await readFile(path, 'utf8'));
+        entry.updated = Date.now() - 600000;
+        await writeFile(path, JSON.stringify(entry));
+      }
+    }
     async function lookup(status, emptyCount = Infinity) {
+      await expireOtherCatalogs();
       emptyStatus = status;
       remainingEmpty = emptyCount;
       listRequests = 0;
@@ -373,17 +388,24 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.match(brief.content[0].text, /echo.second/);
     assert.doesNotMatch(brief.content[0].text, /inputSchema/);
     listRequests = 0;
+    await expireOtherCatalogs();
     const multi = await replacement.call('get_tools', {prefix:['echo','catalog_only']});
     assert.match(multi.content[0].text, /echo.second[\s\S]*catalog_only.second/);
     assert.doesNotMatch(multi.content[0].text, /inputSchema/);
     assert.equal(multi.structuredContent, undefined);
-    assert.equal(listRequests, 2);
+    assert.equal(listRequests, 1);
     listRequests = 0;
     const names = ['echo.other','catalog_only.second','echo.second'];
     const selected = await replacement.call('get_tools', {tools:names});
     assert.deepEqual(selected.structuredContent.tools.map(t=>t.name), names);
     assert.deepEqual(JSON.parse(selected.content[0].text), selected.structuredContent);
-    assert.equal(listRequests, 2);
+    assert.equal(listRequests, 0);
+    const current = JSON.parse(await readFile(settings, 'utf8'));
+    current.mcpServers.echo.env = { MODE: 'changed' };
+    await writeFile(settings, JSON.stringify(current));
+    const changed = await replacement.call('get_tools', { tools:['echo.second'] });
+    assert.equal(changed.structuredContent.catalogSource, 'live');
+    assert.equal(listRequests, 1);
     const missing = await replacement.call('get_tools', {tools:['echo.unknown']});
     assert.equal(missing.isError, true);
     assert.match(missing.content[0].text, /echo.unknown/);
