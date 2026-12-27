@@ -213,6 +213,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.match(tools[0].description, /Skip get_tools\(\{\}\) unless/);
     assert.doesNotMatch(tools[0].description, /Echo fixture|catalog_only/);
     assert.match(tools[0].description, /response\.structuredContent\.tools/);
+    assert.ok(tools[1].description.includes('Before the first call, retrieve its input schema using get_tools({"tools":["prefix.name"]}). Reuse known schemas.'));
     const restart = tools.find(t=>t.name==='reload_integration');
     assert.equal(restart.inputSchema.properties.all.const,true);
     assert.equal(restart.inputSchema.oneOf.length,2);
@@ -372,6 +373,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.equal(listRequests, 1);
     const empty = await lookup('connected');
     assert.match(empty.content[0].text, /^Tools \(0,/);
+    assert.doesNotMatch(empty.content[0].text, /get_tools/);
     assert.equal(listRequests, 1);
     assert.equal(backendCalls, 1);
 
@@ -386,11 +388,14 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     remainingEmpty = 0;
     const brief = await replacement.call('get_tools', {prefix:'echo'});
     assert.match(brief.content[0].text, /echo.second/);
+    const hint = 'Input schemas omitted. Before first use, request selected schemas via get_tools({"tools":["echo.second"]}).';
+    assert.ok(brief.content[0].text.includes('\n' + hint + '\n[02] '));
     assert.doesNotMatch(brief.content[0].text, /inputSchema/);
     listRequests = 0;
     await expireOtherCatalogs();
     const multi = await replacement.call('get_tools', {prefix:['echo','catalog_only']});
     assert.match(multi.content[0].text, /echo.second[\s\S]*catalog_only.second/);
+    assert.equal(multi.content[0].text.split('\n').filter(line => line.includes('get_tools(')).join('\n'), hint);
     assert.doesNotMatch(multi.content[0].text, /inputSchema/);
     assert.equal(multi.structuredContent, undefined);
     assert.equal(listRequests, 1);
@@ -417,6 +422,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     const disabled = client(dir, port, { MCPHUB_STDIO_LOG: 'off' });
     try {
       await disabled.open();
+      assert.match((await disabled.request('server/discover')).instructions, /echo, catalog_only\./);
       assert.match((await disabled.call("get_tools")).content[0].text,/echo[\s\S]*catalog_only/);
       const status = JSON.parse((await disabled.call('logs')).content[0].text);
       assert.ok(!status.enabled && !status.full);

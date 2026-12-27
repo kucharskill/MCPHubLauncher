@@ -186,7 +186,7 @@ impl Gateway {
         );
         vec![
             discovery,
-            tool("call","Run a tool by its full name (prefix.name) with arguments from get_tools.",json!({"tool":{"type":"string"},"arguments":{"type":"object"}}),&["tool"]),
+            tool("call",r#"Run a tool by its full name (prefix.name). Before the first call, retrieve its input schema using get_tools({"tools":["prefix.name"]}). Reuse known schemas."#,json!({"tool":{"type":"string"},"arguments":{"type":"object"}}),&["tool"]),
             tool("add_integration","Register an MCPHub server using its native config (command and args or url, optional env, headers and options).",json!({"server":server,"config":{"type":"object"}}),&["server","config"]),
             tool("get_integration","Read native MCPHub config and status. May contain secrets.",json!({"server":server}),&["server"]).with_annotations(ToolAnnotations::new().read_only(true)),
             tool("edit_integration","PUT full native MCPHub config. Start from get_integration and preserve hiddenValues for unchanged secrets.",json!({"server":server,"config":{"type":"object"}}),&["server","config"]).with_annotations(ToolAnnotations::new().destructive(true)),
@@ -272,13 +272,16 @@ impl Gateway {
             }
         }
         if requested.is_empty() {
-            let lines: Vec<_> = prefixes
-                .iter()
-                .flat_map(|p| &catalogs[p])
+            let entries = prefixes.iter().flat_map(|p| &catalogs[p]);
+            let hint = entries.clone().next().map_or_else(String::new, |first| {
+                let example = json!({"tools": [first.name]});
+                format!("Input schemas omitted. Before first use, request selected schemas via get_tools({example}).\n")
+            });
+            let lines: Vec<_> = entries
                 .map(|t| summary(&t.name, t.description.as_deref().unwrap_or_default()))
                 .collect();
             return Ok(text(format!(
-                "{guidance}Tools ({}, {})\n{}",
+                "{guidance}Tools ({}, {})\n{hint}{}",
                 lines.len(),
                 source
                     .as_str()
