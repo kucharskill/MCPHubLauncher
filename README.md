@@ -30,7 +30,7 @@ Start the launcher before connecting a client. Streamable HTTP is the only clien
 
 Click the launcher icon in the Windows notification area. Use **Copy URL** and **Copy token** to configure your client. The usual URL is `http://127.0.0.1:31322/mcp`. Keep the bearer token private. It grants tool and administration access. The endpoint rejects requests with an Origin header. Check that `tools/list` includes `get_tools`.
 
-Only one HTTP server runs per profile. Starting the launcher again opens its window. Closing or minimizing the window hides it. Right-click the icon and choose **Exit** to stop the launcher.
+Each installation runs one HTTP server, even if you select a different profile or port. Starting the launcher again with the same profile opens its window. Closing or minimizing the window hides it. Right-click the icon and choose **Exit** to stop the launcher.
 
 Edit `httpPort` (default `31322`) and `hubPort` (default `31321`) in `mcphub-launcher.json` to choose preferred ports. The flags `--http-port` and `--port` override them for one launch. Each start tries that port first, then a free port if necessary. The launcher writes its PID and port to `runtime.json`. The file can outlive the process. Verify the listener before sending credentials and update clients with a fixed URL if the port changes.
 
@@ -60,7 +60,7 @@ To override these defaults, set values from 1 to 2,147,483,647 in whole millisec
 
 Changing only `options.timeout` or `options.maxTotalTimeout` preserves the cached catalog. When a refresh takes more than 300 ms, it can return that snapshot as `catalogSource: last_known` and update it when MCPHub replies. Tool calls use the live hub. On first use, fetching an uncached catalog waits for the hub. Startup may also prompt MCPHub to populate its own missing backend catalogs.
 
-The default profile is the `data` folder beside the executable, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, pass both `--profile-dir` and a free `--port`. The internal hub stays up when the HTTP launcher stops. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
+The default profile is the `data` folder beside the executable, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, use another installation folder and a different profile. The internal hub stays up when the HTTP launcher stops. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
 
 Register a trusted server with `add_integration({"server":"echo","config":{"type":"stdio","command":"node","args":["C:/tools/echo.mjs"],"startOnDemand":true}})`. The launcher verifies enabled servers and returns the live tool count. Use `get_integration({"server":"echo"})` to read the status and configuration, then pass the complete native configuration to `edit_integration`. Keep MCPHub's `hiddenValues` for unchanged secrets. Clients can run commands and access sensitive settings. Only connect trusted clients.
 

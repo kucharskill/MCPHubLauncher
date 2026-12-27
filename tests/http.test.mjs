@@ -659,7 +659,14 @@ test('default singleton HTTP, live logs and preferred port', async () => {
     assert.ok(duplicate.hasToken(token));
     assert.ok(!duplicate.log().includes(token));
     assert.ok(duplicate.log().includes('Already running (PID '+first.pid+') '+url));
-    assert.deepEqual(await read('runtime'),first);
+    const other = await profile();
+    duplicate = httpClient(other, port, first.port);
+    const [otherExit] = await Promise.race([duplicate.done, delay(6000, [-1], {ref:false})]);
+    assert.equal(otherExit, 0);
+    assert.match(duplicate.log(), /Already running with another profile/);
+    assert.equal(existsSync(join(other, 'runtime.json')), false);
+    assert.equal(existsSync(join(other, 'http-token.json')), false);
+    assert.deepEqual(await read('runtime'), first);
     assert.equal((await fetch(url.replace('/mcp','/wake'),{method:'POST',headers})).status,404);
     await new Promise(resolve=>blocker.close(resolve));
     const meta={_meta:{'io.modelcontextprotocol/protocolVersion':modern,'io.modelcontextprotocol/clientInfo':info,'io.modelcontextprotocol/clientCapabilities':{}}};

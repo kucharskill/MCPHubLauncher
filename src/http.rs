@@ -32,7 +32,9 @@ struct Owner {
 }
 
 pub struct Listener {
-    _lock: File,
+    // Release the executable first so a relaunch waiting on the profile can proceed.
+    _executable: File,
+    _profile: File,
     socket: TcpListener,
     auth: String,
 }
@@ -70,6 +72,20 @@ pub fn bind(hub: &Hub, preferred: u16) -> io::Result<Option<Listener>> {
         }
         Err(e) => return Err(e.into()),
     }
+    // Keep the lock independent of the image that the updater replaces.
+    let exe = std::env::current_exe()?;
+    let install = exe
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing installation directory"))?;
+    let executable = lock_file(install, "mcphub-launcher.lock")?;
+    match executable.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("Already running with another profile");
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+    }
     let token = hub.profile.http_token(true)?;
     let preferred = if preferred == hub.profile.port {
         0
@@ -100,7 +116,8 @@ pub fn bind(hub: &Hub, preferred: u16) -> io::Result<Option<Listener>> {
     )?;
     print_token(&token);
     Ok(Some(Listener {
-        _lock: lock,
+        _executable: executable,
+        _profile: lock,
         socket,
         auth: format!("Bearer {token}"),
     }))
