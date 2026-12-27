@@ -190,15 +190,37 @@ async fn fetch_catalog(hub: &Hub, session: Uuid, server: &str) -> Result<Option<
     }
 }
 
+async fn reconnect(hub: &Hub, server: &str) -> Result<(), String> {
+    hub.api(
+        Method::POST,
+        &format!("/api/servers/{server}/reload"),
+        Some(serde_json::json!({})),
+        HTTP_TIMEOUT,
+    )
+    .await?;
+    Ok(())
+}
+
 async fn live(hub: &Hub, session: Uuid, server: &str) -> Result<Catalog, String> {
     hub.ready().await?;
     timeout(HTTP_TIMEOUT, async {
+        let mut retry_connection = false;
         for delay in [0, 1, 3] {
             if delay > 0 {
                 sleep(Duration::from_secs(delay)).await;
             }
-            if let Some(catalog) = fetch_catalog(hub, session, server).await? {
-                return Ok(catalog);
+            if retry_connection {
+                reconnect(hub, server).await?;
+            }
+            match fetch_catalog(hub, session, server).await {
+                Ok(Some(catalog)) => return Ok(catalog),
+                Ok(None) => retry_connection = false,
+                // A local HTTP server may still be binding its socket. Retry only
+                // the connection and catalog, never the command or a tool call.
+                Err(e) if e == FAILED && delay < 3 && hub.jobs.contains(server).await => {
+                    retry_connection = true
+                }
+                Err(e) => return Err(e),
             }
         }
         Err(UNAVAILABLE.to_owned())
@@ -233,13 +255,7 @@ pub async fn reload(hub: &Hub, session: Uuid, server: &str) -> Result<Vec<Tool>,
         )
         .await?;
     } else {
-        hub.api(
-            Method::POST,
-            &format!("/api/servers/{server}/reload"),
-            Some(serde_json::json!({})),
-            HTTP_TIMEOUT,
-        )
-        .await?;
+        reconnect(hub, server).await?;
     }
     verify_change(hub, session, server, "reloaded").await
 }

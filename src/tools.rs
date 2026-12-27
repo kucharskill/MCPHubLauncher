@@ -179,7 +179,7 @@ impl Gateway {
         .with_annotations(ToolAnnotations::new().read_only(true));
         Arc::make_mut(&mut discovery.input_schema)
             .insert("not".into(), json!({"required":["prefix","tools"]}));
-        let mut reload=tool("reload_integration","Pass server to reload one integration. Only on explicit request, pass all=true alone to restart MCPHub for the entire profile. This interrupts active MCP operations and clears tool catalogs. On-demand integrations stay lazy.", json!({"server":server,"all":{"type":"boolean","const":true}}),&[]).with_annotations(ToolAnnotations::new().destructive(true));
+        let mut reload=tool("reload_integration","Pass server to reload one integration and rerun its optional startup command. Only on explicit request, pass all=true alone to restart MCPHub for the entire profile. This interrupts active MCP operations and clears tool catalogs. On-demand integrations stay lazy.", json!({"server":server,"all":{"type":"boolean","const":true}}),&[]).with_annotations(ToolAnnotations::new().destructive(true));
         Arc::make_mut(&mut reload.input_schema).insert(
             "oneOf".into(),
             json!([{"required":["server"]},{"required":["all"]}]),
@@ -187,9 +187,9 @@ impl Gateway {
         vec![
             discovery,
             tool("call",r#"Run a tool by its full name (prefix.name). Before the first call, retrieve its input schema using get_tools({"tools":["prefix.name"]}). Reuse known schemas."#,json!({"tool":{"type":"string"},"arguments":{"type":"object"}}),&["tool"]),
-            tool("add_integration","Register an MCPHub server using its native config (command and args or url, optional env, headers and options).",json!({"server":server,"config":{"type":"object"}}),&["server","config"]),
-            tool("get_integration","Read native MCPHub config and status. May contain secrets.",json!({"server":server}),&["server"]).with_annotations(ToolAnnotations::new().read_only(true)),
-            tool("edit_integration","PUT full native MCPHub config. Start from get_integration and preserve hiddenValues for unchanged secrets.",json!({"server":server,"config":{"type":"object"}}),&["server","config"]).with_annotations(ToolAnnotations::new().destructive(true)),
+            tool("add_integration","Register an MCPHub server using its native config (command and args or url, optional env, headers and options).",json!({"server":server,"config":crate::startup::schema()}),&["server","config"]),
+            tool("get_integration","Read MCPHub config (including optional instructions and startup) and status. May contain secrets.",json!({"server":server}),&["server"]).with_annotations(ToolAnnotations::new().read_only(true)),
+            tool("edit_integration","PUT full native MCPHub config. Start from get_integration and preserve hiddenValues for unchanged secrets.",json!({"server":server,"config":crate::startup::schema()}),&["server","config"]).with_annotations(ToolAnnotations::new().destructive(true)),
             reload,
             tool("delete_integration", "Remove a registered integration from this hub profile.",
                 json!({"server":server}), &["server"])
@@ -235,7 +235,15 @@ impl Gateway {
             let hub = self.hub.clone();
             let session = self.session;
             pending.spawn(async move {
-                let result = catalog::get(hub, session, prefix.clone()).await;
+                let result = async {
+                    if hub.jobs.recover(&prefix).await? {
+                        return catalog::reload(&hub, session, &prefix)
+                            .await
+                            .map(|tools| (tools, "live"));
+                    }
+                    catalog::get(hub, session, prefix.clone()).await
+                }
+                .await;
                 (prefix, result)
             });
         }
@@ -323,6 +331,12 @@ impl Gateway {
         params: CallToolRequestParams,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, String> {
+        // Keep profile mutations and their process changes in the same order.
+        let _admin = match params.name.as_ref() {
+            "add_integration" | "edit_integration" | "delete_integration"
+            | "reload_integration" => Some(self.hub.admin.lock().await),
+            _ => None,
+        };
         match params.name.as_ref() {
             "logs" => crate::diagnostics::read(parse(params.arguments)?)
                 .await
@@ -342,6 +356,9 @@ impl Gateway {
                     .catalog_context(server)
                     .map_err(|e| e.to_string())?;
                 self.hub.ready().await?;
+                if self.hub.jobs.recover(server).await? {
+                    catalog::reload(&self.hub, self.session, server).await?;
+                }
                 let client = timeout(
                     catalog::HTTP_TIMEOUT,
                     catalog::connect(&self.hub, self.session, server),
@@ -418,7 +435,8 @@ impl Gateway {
             "add_integration" | "edit_integration" => {
                 let input: Registration = parse(params.arguments)?;
                 let server = server_name(&input.server)?;
-                let config = input.config;
+                let config = Value::Object(input.config);
+                crate::startup::validate(&config)?;
                 let (method, path, body, status) = if params.name == "add_integration" {
                     (
                         Method::POST,
@@ -448,12 +466,21 @@ impl Gateway {
                     return Err("Provide server or all=true, never both".into());
                 }
                 if args.get("all") == Some(&Value::Bool(true)) {
-                    return Ok(CallToolResponse::Complete(CallToolResult::structured(
-                        self.hub.restart().await?,
-                    )));
+                    return Ok(CallToolResponse::Complete(CallToolResult::structured({
+                        self.hub.jobs.all(&self.hub.profile).await?;
+                        self.hub.restart().await?
+                    })));
                 }
                 let target: Target = parse(Some(args))?;
                 let server = server_name(&target.server)?;
+                let config = self
+                    .hub
+                    .profile
+                    .servers()
+                    .map_err(|e| e.to_string())?
+                    .remove(server)
+                    .ok_or("Missing or disabled integration")?;
+                self.hub.jobs.apply(server, &config, true).await?;
                 let tools = catalog::reload(&self.hub, self.session, server).await?;
                 self.change_result(server, "reloaded", tools.len())
             }
@@ -470,6 +497,7 @@ impl Gateway {
                     )
                     .await?;
                 self.hub.profile.backup().await;
+                self.hub.jobs.apply(server, &Value::Null, false).await?;
                 Ok(CallToolResponse::Complete(CallToolResult::structured(
                     json!({"server":server,"status":"removed","directory":self.inventory(true)}),
                 )))
@@ -483,18 +511,28 @@ impl Gateway {
         server: &str,
         status: &str,
     ) -> Result<CallToolResponse, String> {
-        if !self
+        let config = self
             .hub
             .profile
             .servers()
             .map_err(|e| e.to_string())?
-            .contains_key(server)
-        {
+            .remove(server);
+        let started = self
+            .hub
+            .jobs
+            .apply(server, config.as_ref().unwrap_or(&Value::Null), false)
+            .await
+            .map_err(|e| format!("{server} was {status}, startup failed: {e}"))?;
+        if config.is_none() {
             return Ok(CallToolResponse::Complete(CallToolResult::structured(
                 json!({"server":server,"status":status,"enabled":false}),
             )));
         }
-        let tools = catalog::verify_change(&self.hub, self.session, server, status).await?;
+        let tools = if started {
+            catalog::reload(&self.hub, self.session, server).await?
+        } else {
+            catalog::verify_change(&self.hub, self.session, server, status).await?
+        };
         self.change_result(server, status, tools.len())
     }
 

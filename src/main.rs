@@ -14,6 +14,7 @@ mod hub;
 mod install_cleanup;
 mod profile;
 mod settings;
+mod startup;
 mod tools;
 #[cfg(windows)]
 mod update;
@@ -135,6 +136,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     diagnostics::start(&hub.profile.dir);
     hub.usage.start();
     hub.profile.backup().await;
+    if let Err(error) = hub.jobs.all(&hub.profile).await {
+        diagnostics::record(serde_json::json!({"event":"startup.failed","error":error}));
+        eprintln!("{error}");
+    }
     let background = hub.clone();
     tokio::spawn(async move {
         if let Err(error) = background.ready().await {

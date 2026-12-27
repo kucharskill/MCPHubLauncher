@@ -7,7 +7,7 @@ pub(crate) fn resolve(path: &std::ffi::OsStr, bin: &std::path::Path) -> io::Resu
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("chub.exe"))
         .find(|exe| exe.is_file());
-    let mut cmd = if let Some(exe) = installed {
+    let cmd = if let Some(exe) = installed {
         Command::new(exe)
     } else {
         let exe = bin.join("chub.exe");
@@ -20,17 +20,23 @@ pub(crate) fn resolve(path: &std::ffi::OsStr, bin: &std::path::Path) -> io::Resu
         command.env("PATH", env::join_paths(dirs).map_err(io::Error::other)?);
         command
     };
-    cmd.arg("bunx");
     Ok(cmd)
+}
+
+#[cfg(windows)]
+pub(crate) async fn chub() -> io::Result<Command> {
+    tokio::task::spawn_blocking(|| {
+        let bin = std::env::current_exe()?.with_file_name("bin");
+        resolve(&std::env::var_os("PATH").unwrap_or_default(), &bin)
+    })
+    .await?
 }
 
 pub(crate) async fn command() -> io::Result<Command> {
     #[cfg(windows)]
-    let mut cmd = tokio::task::spawn_blocking(|| {
-        let bin = std::env::current_exe()?.with_file_name("bin");
-        resolve(&std::env::var_os("PATH").unwrap_or_default(), &bin)
-    })
-    .await??;
+    let mut cmd = chub().await?;
+    #[cfg(windows)]
+    cmd.arg("bunx");
     #[cfg(not(windows))]
     let mut cmd = {
         let mut cmd = Command::new("bun");

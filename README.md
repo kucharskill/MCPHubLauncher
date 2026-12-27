@@ -70,6 +70,35 @@ Register a trusted server with `add_integration({"server":"echo","config":{"type
 
 The startup summary and integration lists rank frequently used integrations first. Each integration ranks its own tools independently. Only successful backend calls earn points. Scores shrink proportionally at a size-dependent threshold and are saved to `usage.json` every minute when changed and on normal exit. A missing or invalid usage file starts with empty rankings. Explicit tool selections keep the order you request.
 
+## Start a local HTTP server on Windows
+
+For a trusted `streamable-http` or `sse` integration, add an optional `startup` object to its configuration. For example, if your Node script serves MCP at the URL below, use this configuration with `add_integration` or `edit_integration`.
+
+```json
+{
+  "type": "streamable-http",
+  "owner": "admin",
+  "url": "http://127.0.0.1:8080/mcp",
+  "startup": {
+    "command": "node",
+    "args": ["C:/tools/server.mjs"],
+    "env": { "PORT": "8080" },
+    "managed": true
+  },
+  "instructions": "Use the status tool before starting a new task."
+}
+```
+
+For loopback URLs, MCPHub checks the owner account. Use the actual administrator account of the trusted profile. The launcher never changes ownership automatically.
+
+The launcher runs the command when it starts, when you enable or add the integration, and when you change its startup settings. It passes arguments separately and routes bare `node`, `npx`, `bun` and `bunx` commands through CLI Hub. Use an absolute executable path to select a specific program. The server must serve the configured URL. The launcher does not scan ports or discover a different URL.
+
+By default, the launcher owns the process tree. If the entire tree exits, the next request for that integration's catalog or tools starts it again. Disabling or deleting the integration, removing `startup`, or closing the launcher stops the tree. Set `managed` to `false` for a command such as starting a Windows service. The launcher starts that command without waiting for completion or managing its lifetime.
+
+Explicit `reload_integration` reruns the command, stopping the previous managed tree first. With `all: true` this affects every enabled startup command. The separate `--restart-hub` CLI option only restarts MCPHub. Keep unmanaged commands safe to repeat.
+
+The optional `instructions` field works for all integration types. Clients see it when they request the integration's tools or schemas via `get_tools`.
+
 ## Diagnostics
 
 Call `logs({})` for the profile's log folder and the 10 latest events across launcher processes. Use `logs({"hours":24,"limit":100})` for the last day. Filter by exact integration with `logs({"prefix":"echo"})` or by command with `logs({"tool":"echo.echo"})`. The launcher searches summary files in the profile log folder and its subfolders. Pass `nextBefore` as `before` with the same time range to read older events.

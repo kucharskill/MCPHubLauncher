@@ -586,12 +586,14 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     const edited=await b.call('edit_integration',{server:'echo',config:{...current.structuredContent.config,description:'Edited echo',env:{KEEP_ME:'changed'}}},30000);
     assert.equal(edited.isError,false,JSON.stringify(edited));
     const saved=JSON.parse(await readFile(join(dir,'mcp_settings.json'),'utf8')).mcpServers.echo;
+    assert.equal(saved.instructions, 'Use echo once.');
     assert.equal(saved.env.KEEP_ME,'changed');
     assert.equal(saved.description,'Edited echo');
     await assertBackup();
     const removed = await b.call('delete_integration', { server: 'echo' });
     assert.equal(removed.structuredContent.status, 'removed', JSON.stringify(removed));
     await assertBackup();
+    if (process.platform==='win32') await checkNetworkRegistration(b,dir);
   } finally {
     await Promise.allSettled([a.close(),b.close()]);
     await http.close();
@@ -817,4 +819,119 @@ test('default singleton HTTP, live logs and preferred port', async () => {
     await http?.close();
     backend.close(); blocker.close();
   }
+});
+// Test both the native configuration round trip and a one-shot command.
+async function checkNetworkRegistration(client,dir) {
+  const respond=async (req,res)=>{
+    if(req.method!=='POST') return res.writeHead(405).end();
+    const chunks=[];
+    for await(const chunk of req) chunks.push(chunk);
+    const {id,method}=JSON.parse(Buffer.concat(chunks).toString());
+    if(id===undefined) return res.writeHead(202).end();
+    const result=method==='tools/list'?catalogResponse('probe'):
+      {resultType:'complete',protocolVersion:legacy,supportedVersions:[modern],capabilities:{tools:{}},serverInfo:info,ttlMs:0,cacheScope:'private'};
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id,result}));
+  };
+  const endpoint=createServer(respond);
+  const port=await listen(endpoint);
+  try{
+    const marker=join(dir,'startup-count');
+    const startup={command:process.execPath,args:['-e',"require('fs').appendFileSync(process.env.MARKER,'x')"],env:{MARKER:marker},managed:false};
+    const config={owner:'admin',type:'streamable-http',url:'http://127.0.0.1:'+port+'/mcp',instructions:'Use probe.',startup};
+    const server='nettest';
+    const invoke=async (name,args={})=>{
+      const r=await client.call(name,{server,...args},30000);
+      assert.equal(r.isError,false,JSON.stringify(r.content));
+      return r.structuredContent;
+    };
+    await invoke('add_integration',{config});
+    await eventually(()=>existsSync(marker));
+    const current=(await invoke('get_integration')).config;
+    assert.deepEqual(current.startup,startup);
+    assert.equal(current.instructions,config.instructions);
+    await invoke('edit_integration',{config:{...current,description:'Edited network fixture'}});
+    assert.deepEqual((await invoke('get_integration')).config.startup,startup);
+    assert.equal(await readFile(marker,'utf8'),'x');
+    await invoke('reload_integration');
+    await eventually(async()=>await readFile(marker,'utf8')==='xx');
+    await invoke('delete_integration');
+
+    // The second endpoint must be started by the launcher, including on reload.
+    const script=join(dir,'local server.cjs');
+    const socket=createServer();
+    const localPort=await listen(socket);
+    await new Promise(resolve=>socket.close(resolve));
+    await writeFile(script,[
+      'const modern='+JSON.stringify(modern)+',legacy='+JSON.stringify(legacy)+',info='+JSON.stringify(info)+';',
+      catalogResponse.toString(),
+      "const server=require('node:http').createServer("+respond.toString()+");",
+      "setTimeout(()=>server.listen(Number(process.env.PORT),'127.0.0.1'),300);",
+      "setTimeout(()=>process.exit(),90000).unref();",
+    ].join('\n'));
+    const managed={command:'bun',args:[script],env:{PORT:String(localPort)}};
+    const saved=await invoke('add_integration',{config:{...config,url:'http://127.0.0.1:'+localPort+'/mcp',startup:managed}});
+    assert.equal(saved.liveTools,2);
+    const original=hubPid(localPort);
+    assert.ok(original);
+    assert.equal((await invoke('reload_integration')).liveTools,2);
+    assert.ok(hubPid(localPort)&&hubPid(localPort)!==original);
+    await invoke('delete_integration');
+    await eventually(()=>!hubPid(localPort));
+  } finally { endpoint.close(); endpoint.closeAllConnections(); }
+}
+
+test('managed startup keeps descendants and recovers once per tree', {skip:process.platform!=='win32'}, async()=>{
+  const dir=await profile();
+  const backend=createServer(async(req,res)=>{
+    const send=value=>res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(value));
+    if(req.url!=='/mcp/local')return send({nodeId:'fixture',appliedVersion:0,status:'ready',success:true});
+    const chunks=[];
+    for await(const chunk of req) chunks.push(chunk);
+    const {id,method}=JSON.parse(Buffer.concat(chunks).toString());
+    const result=method==='server/discover'
+      ? {resultType:'complete',supportedVersions:[modern],serverInfo:info,capabilities:{tools:{}},ttlMs:0,cacheScope:'private'}
+      : catalogResponse('probe');
+    send({jsonrpc:'2.0',id,result});
+  });
+  const port=await listen(backend);
+  const marker=join(dir,'managed-pids');
+  const pairs=async()=>(await readFile(marker,'utf8')).split(',').filter(Boolean).map(pair=>pair.split(':').map(Number));
+  const pids=async()=>(await pairs()).map(([,child])=>child);
+  const alive=pid=>{try{process.kill(pid,0);return true;}catch{return false;}};
+  let c=client(dir,port);
+  try{
+    await c.open();
+    await c.close();
+    const file=join(dir,'mcp_settings.json');
+    const settings=JSON.parse(await readFile(file,'utf8'));
+    const script="require('fs').appendFileSync(process.env.MARKER,process.ppid+':'+process.pid+',');setTimeout(()=>{},60000)";
+    const wrapper="require('child_process').spawn(process.execPath,['-e',process.argv[1]],{detached:true,stdio:'ignore',windowsHide:true}).unref()";
+    const startup={command:process.execPath,args:['-e',wrapper,script],env:{MARKER:marker}};
+    settings.mcpServers.local={type:'sse',url:'http://localhost/mcp',startup};
+    await writeFile(file,JSON.stringify(settings));
+    c=client(dir,port);
+    await c.open();
+    await eventually(async()=>existsSync(marker)&&(await pids()).length);
+    const [first]=await pids();
+    await eventually(async()=>!alive((await pairs())[0][0]));
+    const list=()=>c.call('get_tools',{prefix:'local'});
+    assert.equal((await list()).isError,false);
+    assert.deepEqual(await pids(),[first]);
+    assert.equal((await c.call('reload_integration',{server:'local'})).isError,false);
+    await eventually(async()=>!alive(first)&&(await pids()).length===2);
+    const second=(await pids())[1];
+    await eventually(async()=>!alive((await pairs())[1][0]));
+    process.kill(second);
+    await eventually(()=>!alive(second));
+    // Windows signals process termination before job accounting settles.
+    await delay(300);
+    for (const result of await Promise.all([list(),list(),list()])) assert.equal(result.isError,false);
+    await eventually(async()=> (await pids()).length===3);
+    await delay(300);
+    const ids=await pids();
+    assert.equal(ids.length,3);
+    assert.ok(alive(ids[2]));
+    await c.close();
+    await eventually(()=>!alive(ids[2]));
+  }finally{await c.close();backend.close();backend.closeAllConnections();}
 });

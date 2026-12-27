@@ -34,6 +34,8 @@ const POLL: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct Hub {
+    pub admin: Arc<Mutex<()>>,
+    pub jobs: Arc<crate::startup::Manager>,
     pub usage: Arc<crate::usage::Usage>,
     pub profile: Arc<Profile>,
     pub http: Client,
@@ -59,6 +61,8 @@ impl Hub {
             .build()?;
         Ok(Self {
             http,
+            admin: Default::default(),
+            jobs: Default::default(),
             port: Arc::new(AtomicU16::new(profile.port)),
             usage: Arc::new(crate::usage::Usage::open(&profile.dir)),
             profile: Arc::new(profile),
