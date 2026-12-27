@@ -6,7 +6,7 @@ Clients share one local MCPHub per profile. Both listeners use loopback.
 
 ## Install
 
-On Windows x64, put chub with bunx or npx, Bun, or Node.js 22+ with npm on PATH. Install from PowerShell.
+On Windows x64, install from PowerShell. The first start needs internet access and a writable installation folder.
 
 ```powershell
 irm https://raw.githubusercontent.com/kucharskill/MCPHubLauncher/main/install.ps1 | iex
@@ -16,7 +16,11 @@ Run the same command to reinstall. You can also download the [executable](https:
 
 Each HTTP server start checks for updates in the background. The launcher creates `mcphub-launcher.json` beside the executable with `updatePath` set to the public GitHub release API. No GitHub account is required. For a local build, set `updatePath` to an absolute path or a path relative to the launcher, such as `../target/release/mcphub-launcher.exe`. If the file is missing or unreadable, the launcher checks GitHub. Both sources use SHA-256. A verified replacement takes effect on the next launch. Failed checks leave the current version running.
 
-The launcher requests `@samanhappy/mcphub@latest` when starting MCPHub. It tries `chub bunx --bun --ignore-scripts`, `chub npx`, `bun x --bun --ignore-scripts`, then `npx.cmd`. An active hub keeps its version.
+The launcher uses `chub.exe` from PATH first. If absent, it uses `bin/chub.exe` beside the launcher, downloading it from [CLI Hub](https://github.com/kucharskill/CLIHub/releases/latest) and verifying the release SHA-256 if necessary. Only the hub process tree gets the extra PATH entry. CLI Hub manages its own runtimes, so you can start MCPHub without installing Node.js or Bun separately. Individual integrations may have additional requirements.
+
+The launcher runs `chub bunx --bun --ignore-scripts @samanhappy/mcphub@latest`. A running hub keeps its version.
+
+Set `profileBackupDir` in `mcphub-launcher.json` to a private folder, for example `"profileBackupDir": "backup"` relative to the executable. An empty string disables backups. On startup and after a successful integration add, edit or deletion, the launcher replaces one copy of `mcp_settings.json`. This file can contain secrets. Use a separate destination for each profile. The backup excludes separate credentials, tokens and external files.
 
 To migrate, stop both processes first. Copy your profile to `data` beside the executable or pass its existing path with `--profile-dir`. Keep credentials and settings together. Check absolute paths in your integrations.
 

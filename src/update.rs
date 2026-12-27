@@ -82,16 +82,24 @@ impl Drop for Incoming {
 type Fetch<'a> = dyn FnMut(&str, &mut dyn io::Write, usize, Instant) -> io::Result<()> + 'a;
 const MAX_SIZE: usize = 32 * 1024 * 1024;
 
-fn github_asset(get: &mut Fetch<'_>, deadline: Instant) -> io::Result<(String, String)> {
+fn github_asset(
+    repo: &str,
+    name: &str,
+    get: &mut Fetch<'_>,
+    deadline: Instant,
+) -> io::Result<(String, String)> {
     let mut bytes = Vec::new();
-    get(API, &mut bytes, 2 * 1024 * 1024, deadline)?;
+    get(
+        &format!("https://api.github.com/repos/kucharskill/{repo}/releases/latest"),
+        &mut bytes,
+        2 * 1024 * 1024,
+        deadline,
+    )?;
     let release: Value = serde_json::from_slice(&bytes)?;
     let assets = release["assets"]
         .as_array()
         .ok_or_else(|| io::Error::other("missing release assets"))?;
-    let mut assets = assets
-        .iter()
-        .filter(|asset| asset["name"] == "mcphub-launcher.exe");
+    let mut assets = assets.iter().filter(|asset| asset["name"] == name);
     let asset = assets
         .next()
         .ok_or_else(|| io::Error::other("missing executable"))?;
@@ -110,11 +118,54 @@ fn github_asset(get: &mut Fetch<'_>, deadline: Instant) -> io::Result<(String, S
     let url = asset["browser_download_url"]
         .as_str()
         .ok_or_else(|| io::Error::other("missing download URL"))?;
-    if !url.starts_with("https://github.com/kucharskill/MCPHubLauncher/releases/download/") {
+    if !url.starts_with(&format!(
+        "https://github.com/kucharskill/{repo}/releases/download/"
+    )) {
         return Err(io::Error::other("unexpected release URL"));
     }
 
     Ok((expected, url.to_owned()))
+}
+
+pub(crate) fn install_chub(bin: &Path) -> io::Result<()> {
+    install_chub_with(bin, http::get)
+}
+
+fn install_chub_with(
+    bin: &Path,
+    mut get: impl FnMut(&str, &mut dyn io::Write, usize, Instant) -> io::Result<()>,
+) -> io::Result<()> {
+    fs::create_dir_all(bin)?;
+    let target = bin.join("chub.exe");
+    let lock = crate::profile::lock_file(bin, ".chub-install.lock")?;
+    lock.lock()?;
+    if target.is_file() {
+        return Ok(());
+    }
+    let deadline = Instant::now() + UPDATE_BUDGET;
+    let (expected, url) = github_asset("CLIHub", "chub.exe", &mut get, deadline)?;
+    let incoming = Incoming(bin.join(format!("chub-{}.tmp", uuid::Uuid::new_v4())));
+    download(&incoming, &expected, deadline, |file| {
+        get(&url, file, MAX_SIZE, deadline)
+    })?;
+    fs::rename(&incoming.0, target)
+}
+
+fn download(
+    incoming: &Incoming,
+    expected: &str,
+    deadline: Instant,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = fs::File::create_new(&incoming.0)?;
+    write(&mut file)?;
+    file.sync_all()?;
+    drop(file);
+    if digest(&incoming.0)? != expected {
+        return Err(io::Error::other("asset SHA-256 mismatch"));
+    }
+    remaining(deadline)?;
+    Ok(())
 }
 
 fn attempt(
@@ -141,7 +192,8 @@ fn attempt(
     let (expected, url) = match local {
         Some(sha) => (sha, None),
         None => {
-            let (sha, url) = github_asset(&mut get, deadline)?;
+            let (sha, url) =
+                github_asset("MCPHubLauncher", "mcphub-launcher.exe", &mut get, deadline)?;
             (sha, Some(url))
         }
     };
@@ -150,18 +202,13 @@ fn attempt(
     }
     remaining(deadline)?;
     let (id, incoming) = staging(directory);
-    {
-        let mut file = fs::File::create_new(&incoming.0)?;
+    download(&incoming, &expected, deadline, |file| {
         if let Some(url) = url {
-            get(&url, &mut file, MAX_SIZE, deadline)?;
+            get(&url, file, MAX_SIZE, deadline)
         } else {
-            io::copy(&mut fs::File::open(&path)?, &mut file)?;
+            io::copy(&mut fs::File::open(&path)?, file).map(|_| ())
         }
-        file.sync_all()?;
-    }
-    if digest(&incoming.0)? != expected {
-        return Err(io::Error::other("asset SHA-256 mismatch"));
-    }
+    })?;
     replace(directory, incoming, &id, stopped, deadline)?;
     Ok(true)
 }

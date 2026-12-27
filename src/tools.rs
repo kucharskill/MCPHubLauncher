@@ -438,19 +438,9 @@ impl Gateway {
                 self.hub
                     .api(method, &path, Some(body), catalog::HTTP_TIMEOUT)
                     .await?;
-                if !self
-                    .hub
-                    .profile
-                    .servers()
-                    .map_err(|e| e.to_string())?
-                    .contains_key(server)
-                {
-                    return Ok(CallToolResponse::Complete(CallToolResult::structured(
-                        json!({"server":server,"status":status,"enabled":false}),
-                    )));
-                }
-                let tools = catalog::verify_change(&self.hub, self.session, server, status).await?;
-                self.change_result(server, status, tools.len())
+                let result = self.registration_result(server, status).await;
+                self.hub.profile.backup().await;
+                result
             }
             "reload_integration" => {
                 let args = params.arguments.unwrap_or_default();
@@ -479,12 +469,33 @@ impl Gateway {
                         catalog::HTTP_TIMEOUT,
                     )
                     .await?;
+                self.hub.profile.backup().await;
                 Ok(CallToolResponse::Complete(CallToolResult::structured(
                     json!({"server":server,"status":"removed","directory":self.inventory(true)}),
                 )))
             }
             _ => Err("Unknown or unavailable MCPHubLauncher tool".into()),
         }
+    }
+
+    async fn registration_result(
+        &self,
+        server: &str,
+        status: &str,
+    ) -> Result<CallToolResponse, String> {
+        if !self
+            .hub
+            .profile
+            .servers()
+            .map_err(|e| e.to_string())?
+            .contains_key(server)
+        {
+            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                json!({"server":server,"status":status,"enabled":false}),
+            )));
+        }
+        let tools = catalog::verify_change(&self.hub, self.session, server, status).await?;
+        self.change_result(server, status, tools.len())
     }
 
     fn change_result(

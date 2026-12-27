@@ -64,7 +64,7 @@ fn fresh_installation_creates_config_and_checks_every_start() {
         assert_eq!(calls, 1);
         assert_eq!(
             state(&directory),
-            json!({"updatePath":API,"hubPort":31321,"httpPort":31322})
+            json!({"profileBackupDir":"","updatePath":API,"hubPort":31321,"httpPort":31322})
         );
     }
 }
@@ -105,7 +105,7 @@ fn different_digest_downloads_and_replaces_the_image() {
     assert_eq!(fs::read(backups[0].path()).unwrap(), b"old-image");
     assert_eq!(
         state(&directory),
-        json!({"updatePath":API,"hubPort":31321,"httpPort":31322})
+        json!({"profileBackupDir":"","updatePath":API,"hubPort":31321,"httpPort":31322})
     );
     no_staging(&directory);
 }
@@ -398,7 +398,7 @@ fn live_github_update() {
     attempt(&directory, &Mutex::new(false), deadline(), http::get).unwrap();
     assert_eq!(
         state(&directory),
-        json!({"updatePath":API,"hubPort":31321,"httpPort":31322})
+        json!({"profileBackupDir":"","updatePath":API,"hubPort":31321,"httpPort":31322})
     );
     let file = fs::read(directory.join("mcphub-launcher.exe")).unwrap();
     assert!(file.len() > 100_000);
@@ -454,7 +454,8 @@ fn local_update_uses_digest_without_network_and_preserves_settings() {
 #[test]
 fn missing_local_uses_github_until_the_relative_build_returns() {
     let dir = directory();
-    let record = json!({"updatePath":"local.exe","httpPort":32111,"hubPort":32112});
+    let record =
+        json!({"profileBackupDir":"","updatePath":"local.exe","httpPort":32111,"hubPort":32112});
     save(&dir, &record).unwrap();
     attempt(&dir, &Mutex::new(false), deadline(), |url, out, _, _| {
         if url == API {
@@ -497,4 +498,46 @@ fn mismatched_asset_digest_preserves_installed_image() {
         b"old-image"
     );
     no_staging(&directory);
+}
+#[test]
+fn cli_hub_requires_matching_digest_and_reuses_the_local_copy() {
+    let dir = directory();
+    let bin = dir.join("bin");
+    for valid in [false, true] {
+        let response = install_chub_with(&bin, |url, out, _, _| {
+            if url == "https://api.github.com/repos/kucharskill/CLIHub/releases/latest" {
+                let meta = json!({"assets":[{"name":"chub.exe","digest":format!("sha256:{:x}", Sha256::digest(b"binary")), "browser_download_url":"https://github.com/kucharskill/CLIHub/releases/download/v1/chub.exe"}]});
+                return out.write_all(meta.to_string().as_bytes());
+            }
+            assert_eq!(
+                url,
+                "https://github.com/kucharskill/CLIHub/releases/download/v1/chub.exe"
+            );
+            out.write_all(if valid { b"binary" } else { b"partial" })
+        });
+        assert_eq!(response.is_ok(), valid);
+        assert_eq!(bin.join("chub.exe").exists(), valid);
+        assert!(
+            !fs::read_dir(&bin).unwrap().any(|e| e
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|s| s == "tmp"))
+        );
+    }
+    install_chub_with(&bin, |_, _, _, _| panic!("unexpected download")).unwrap();
+    let path = dir.as_os_str();
+    let local = crate::hub::runtime::resolve(path, &bin).unwrap();
+    assert_eq!(local.get_program(), bin.join("chub.exe"));
+    assert_eq!(
+        std::env::split_paths(local.get_envs().next().unwrap().1.unwrap())
+            .next()
+            .unwrap(),
+        bin
+    );
+    fs::write(dir.join("chub.exe"), b"system").unwrap();
+    let system = crate::hub::runtime::resolve(path, &bin).unwrap();
+    assert_eq!(system.get_program(), dir.join("chub.exe"));
+    assert_eq!(system.get_envs().count(), 0);
+    fs::remove_dir_all(dir).unwrap();
 }

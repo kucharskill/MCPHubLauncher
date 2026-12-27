@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -467,18 +467,33 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
   const preferred = await listen(reserved);
   let port;
   const limits = { DEFAULT_REQUEST_TIMEOUT: '3000' };
-  const http = httpClient(dir,preferred,preferred,{...env,...limits,MCPHUB_STDIO_LOG:'summary'});
+  const installed = join(dir, 'mcphub-launcher.exe');
+  await copyFile(binary, installed);
+  await writeFile(join(dir,'mcphub-launcher.json'), JSON.stringify({updatePath: binary, profileBackupDir:'backup'}));
+  const assertBackup = async () => assert.deepEqual(
+    await readFile(join(dir, 'backup', 'mcp_settings.json')),
+    await readFile(join(dir, 'mcp_settings.json'))
+  );
+  const isolated = {...env,...limits,MCPHUB_STDIO_LOG:'summary'};
+  if (process.platform === 'win32') {
+    for (const key of Object.keys(isolated)) if (key.toLowerCase() === 'path') delete isolated[key];
+    isolated.PATH = join(process.env.SystemRoot, 'System32');
+  }
+  const http = httpClient(dir,preferred,preferred,isolated,installed);
   const a=client(dir,preferred,{},env,http);
   const b=client(dir,preferred,{},env,http);
   let pid;
   try {
     await Promise.all([a.open(), b.open(legacy)]);
+    await assertBackup();
     assert.deepEqual((await a.request('tools/list')).tools.map(tool => tool.name), starterTools);
     assert.deepEqual((await b.request('tools/list')).tools.map(tool => tool.name), starterTools);
     const config = { type:'stdio', enabled:true, startOnDemand:true, description:'Legacy echo', instructions:'Use echo once.', env:{KEEP_ME:'original'}, command:process.execPath, args:[fileURLToPath(new URL('./fixture.mjs', import.meta.url))] };
     const added = await a.call('add_integration', { server:'echo', config }, startupRequestMs);
     assert.equal(added.isError, false, JSON.stringify(added));
     assert.equal(added.structuredContent.liveTools, 1);
+    if (process.platform === 'win32') assert.ok(existsSync(join(dir,'bin','chub.exe')));
+    await assertBackup();
     const single = await a.call('get_tools', { tools: ['echo.echo'] });
     assert.match(single.content[0].text, /^Instructions \(echo\): Use echo once\.\nTools \(1\): echo\.echo\./);
     assert.deepEqual(single.structuredContent.tools.map(t => t.name), ['echo.echo']);
@@ -547,8 +562,8 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
       assert.equal(hubPid(port),old);
       const restarted = mode==='mcp'
         ? (await b.call('reload_integration',{all:true},startupRequestMs)).structuredContent
-        : JSON.parse(execFileSync(binary,['--profile-dir',dir,'--port',String(preferred),'--restart-hub'],{
-          env:{...env,TEMP:dir,TMP:dir,TMPDIR:dir},encoding:'utf8',windowsHide:true,timeout:startupRequestMs
+        : JSON.parse(execFileSync(installed,['--profile-dir',dir,'--port',String(preferred),'--restart-hub'],{
+          env:{...isolated,TEMP:dir,TMP:dir,TMPDIR:dir},encoding:'utf8',windowsHide:true,timeout:startupRequestMs
         }));
       port = JSON.parse(await readFile(join(dir,'hub-port.json'),'utf8'));
       pid = hubPid(port);
@@ -573,8 +588,10 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     const saved=JSON.parse(await readFile(join(dir,'mcp_settings.json'),'utf8')).mcpServers.echo;
     assert.equal(saved.env.KEEP_ME,'changed');
     assert.equal(saved.description,'Edited echo');
+    await assertBackup();
     const removed = await b.call('delete_integration', { server: 'echo' });
     assert.equal(removed.structuredContent.status, 'removed', JSON.stringify(removed));
+    await assertBackup();
   } finally {
     await Promise.allSettled([a.close(),b.close()]);
     await http.close();
@@ -592,8 +609,8 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     }
   }
 });
-function httpClient(dir, port, preferred = 31322, environment = {...env,MCPHUB_STDIO_LOG:'off'}) {
-  const child = spawn(binary, ['--headless', '--port', String(port), '--profile-dir', dir, '--http-port', String(preferred)], {
+function httpClient(dir, port, preferred = 31322, environment = {...env,MCPHUB_STDIO_LOG:'off'}, executable = binary) {
+  const child = spawn(executable, ['--headless', '--port', String(port), '--profile-dir', dir, '--http-port', String(preferred)], {
     env: { ...environment, TEMP: dir, TMP: dir, TMPDIR: dir },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });

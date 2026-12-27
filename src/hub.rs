@@ -1,5 +1,5 @@
 mod restart;
-mod runtime;
+pub(crate) mod runtime;
 use crate::profile::{Profile, lock_file, read_json, write_json};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
@@ -219,65 +219,59 @@ impl Hub {
             return Ok(());
         }
         let deadline = Instant::now() + STARTUP;
-        for (mut command, bun) in runtime::candidates() {
-            if Instant::now() >= deadline {
+        let mut command = runtime::command()
+            .await
+            .map_err(|e| format!("Cannot prepare CLI Hub: {e}"))?;
+        if matches!(self.probe().await?, Probe::Ready | Probe::Starting) {
+            return Ok(());
+        }
+        // MCPHub binds its own socket. Keep selection and startup under the same profile lock.
+        let socket = std::net::TcpListener::bind(("127.0.0.1", self.profile.port))
+            .or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))
+            .map_err(|e| e.to_string())?;
+        let port = socket.local_addr().map_err(|e| e.to_string())?.port();
+        write_json(&self.profile.dir.join("hub-port.json"), &port).map_err(|e| e.to_string())?;
+        command
+            .current_dir(&self.profile.dir)
+            .env("PORT", port.to_string())
+            .env("MCPHUB_HOST", "127.0.0.1")
+            .env("MCPHUB_SETTING_PATH", self.profile.settings_path())
+            .env("JWT_SECRET", self.profile.jwt_secret())
+            .env("ADMIN_PASSWORD", self.profile.admin_password())
+            .env("USE_DB", "false")
+            .env("STARTUP_CONNECT_CONCURRENCY", "1")
+            .env("DISABLE_WEB", "true")
+            .env(
+                "DEFAULT_REQUEST_TIMEOUT",
+                timeout_ms("DEFAULT_REQUEST_TIMEOUT", 7_200_000).to_string(),
+            )
+            .env_remove("BASE_PATH");
+        self.log_process(&mut command).map_err(|e| e.to_string())?;
+        detached(&mut command);
+        drop(socket);
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Cannot launch MCPHub: {e}"))?;
+        loop {
+            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
                 break;
             }
-            if !runtime::prepare(&mut command, bun).await {
-                continue;
-            }
-            if matches!(self.probe().await?, Probe::Ready | Probe::Starting) {
-                return Ok(());
-            }
-            // MCPHub binds its own socket. Keep selection and startup under the same profile lock.
-            let socket = std::net::TcpListener::bind(("127.0.0.1", self.profile.port))
-                .or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))
-                .map_err(|e| e.to_string())?;
-            let port = socket.local_addr().map_err(|e| e.to_string())?.port();
-            write_json(&self.profile.dir.join("hub-port.json"), &port)
-                .map_err(|e| e.to_string())?;
-            command
-                .current_dir(&self.profile.dir)
-                .env("PORT", port.to_string())
-                .env("MCPHUB_HOST", "127.0.0.1")
-                .env("MCPHUB_SETTING_PATH", self.profile.settings_path())
-                .env("JWT_SECRET", self.profile.jwt_secret())
-                .env("ADMIN_PASSWORD", self.profile.admin_password())
-                .env("USE_DB", "false")
-                .env("STARTUP_CONNECT_CONCURRENCY", "1")
-                .env("DISABLE_WEB", "true")
-                .env(
-                    "DEFAULT_REQUEST_TIMEOUT",
-                    timeout_ms("DEFAULT_REQUEST_TIMEOUT", 7_200_000).to_string(),
-                )
-                .env_remove("BASE_PATH");
-            self.log_process(&mut command).map_err(|e| e.to_string())?;
-            detached(&mut command);
-            drop(socket);
-            let Ok(mut child) = command.spawn() else {
-                continue;
-            };
-            loop {
-                if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                    break;
-                }
-                match self.probe().await {
-                    Ok(Probe::Ready) => return Ok(()),
-                    Ok(_) if Instant::now() < deadline => sleep(POLL).await,
-                    result => {
-                        // Closing just the elected launcher would let a later cold start race a live runtime.
-                        // Keep the lock until the running process exits if readiness cannot be verified.
-                        eprintln!(
-                            "MCPHub launch: {}",
-                            result.err().unwrap_or_else(|| "readiness timed out".into())
-                        );
-                        let _ = tokio::task::spawn_blocking(move || child.wait()).await;
-                        return Err("MCPHub stopped without becoming ready".into());
-                    }
+            match self.probe().await {
+                Ok(Probe::Ready) => return Ok(()),
+                Ok(_) if Instant::now() < deadline => sleep(POLL).await,
+                result => {
+                    // Closing just the elected launcher would let a later cold start race a live runtime.
+                    // Keep the lock until the running process exits if readiness cannot be verified.
+                    eprintln!(
+                        "MCPHub launch: {}",
+                        result.err().unwrap_or_else(|| "readiness timed out".into())
+                    );
+                    let _ = tokio::task::spawn_blocking(move || child.wait()).await;
+                    return Err("MCPHub stopped without becoming ready".into());
                 }
             }
         }
-        Err("No MCPHub runtime started. Check chub, Bun or npx on PATH and hub.log.".into())
+        Err("MCPHub exited before it was ready. Check hub.log.".into())
     }
 
     pub async fn api(

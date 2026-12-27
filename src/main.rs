@@ -86,8 +86,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => profile::default_dir()?,
     };
     let config = env::current_exe()?.with_file_name(settings::CONFIG);
-    let (hub_port, http_port) = settings::ports(&profile::read_json(&config).unwrap_or_default());
-    let profile = Profile::open(dir, options.port.unwrap_or(hub_port))?;
+    let settings = profile::read_json(&config).unwrap_or_default();
+    let (hub_port, http_port) = settings::ports(&settings);
+    let mut profile = Profile::open(dir, options.port.unwrap_or(hub_port))?;
+    profile.backup_dir = settings["profileBackupDir"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(|path| config.with_file_name(path));
     let hub = Hub::new(profile)?;
     #[cfg(windows)]
     {
@@ -129,6 +134,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _update = update::start();
     diagnostics::start(&hub.profile.dir);
     hub.usage.start();
+    hub.profile.backup().await;
     let background = hub.clone();
     tokio::spawn(async move {
         if let Err(error) = background.ready().await {
@@ -137,6 +143,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 eprintln!("MCPHub startup: {error}");
             }
+            return;
+        }
+        // A shared MCPHub may already be running when the launcher starts.
+        #[cfg(windows)]
+        if let Err(error) = hub::runtime::command().await {
+            eprintln!("Cannot prepare CLI Hub: {error}");
         }
     });
     listener.serve(hub).await?;

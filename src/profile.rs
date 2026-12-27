@@ -21,6 +21,7 @@ pub struct Profile {
     pub dir: PathBuf,
     pub port: u16,
     credentials: Credentials,
+    pub backup_dir: Option<PathBuf>,
 }
 
 pub fn default_dir() -> io::Result<PathBuf> {
@@ -45,6 +46,13 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    atomic_write(path, |file| {
+        serde_json::to_writer_pretty(&mut *file, value)?;
+        file.write_all(b"\n")
+    })
+}
+
+fn atomic_write(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     // The temporary file is on the same volume; a reader never sees partial JSON.
     let staged = path.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
     let result = (|| {
@@ -56,8 +64,7 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
             options.mode(0o600);
         }
         let mut file = options.open(&staged)?;
-        serde_json::to_writer_pretty(&mut file, value)?;
-        file.write_all(b"\n")?;
+        write(&mut file)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&staged, path)
@@ -66,6 +73,28 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
         let _ = fs::remove_file(staged);
     }
     result
+}
+
+fn backup_settings(source: &Path, dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let dir = dir.canonicalize()?;
+    let profile = source
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing profile directory"))?;
+    if profile == dir {
+        return Err(io::Error::other(
+            "Backup directory matches the active profile",
+        ));
+    }
+    let lock = lock_file(profile, "profile.lock")?;
+    lock.lock()?;
+    let bytes = fs::read(source)?;
+    if !serde_json::from_slice::<Value>(&bytes)?["mcpServers"].is_object() {
+        return Err(io::Error::other("Invalid MCPHub settings"));
+    }
+    atomic_write(&dir.join("mcp_settings.json"), |file| {
+        file.write_all(&bytes)
+    })
 }
 
 impl Profile {
@@ -97,6 +126,7 @@ impl Profile {
             dir,
             port,
             credentials,
+            backup_dir: None,
         };
         if !profile.settings_path().exists() {
             let token_hash = format!("{:x}", Sha256::digest(profile.token().as_bytes()));
@@ -118,6 +148,18 @@ impl Profile {
             )?;
         }
         Ok(profile)
+    }
+
+    pub async fn backup(self: &std::sync::Arc<Self>) {
+        let Some(dir) = self.backup_dir.clone() else {
+            return;
+        };
+        let source = self.settings_path();
+        let result = tokio::task::spawn_blocking(move || backup_settings(&source, &dir)).await;
+        if !matches!(result, Ok(Ok(()))) {
+            crate::diagnostics::record(json!({"event":"profile.backup_failed"}));
+            eprintln!("Could not back up mcp_settings.json. Check profileBackupDir.");
+        }
     }
 
     pub fn http_token(&self, create: bool) -> io::Result<String> {
@@ -218,4 +260,28 @@ mod tests {
             key(json!({"command":"echo","options":{"startOnDemand":true}}))
         );
     }
+}
+#[test]
+fn backup_keeps_exact_bytes_and_rejects_bad_input() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".tmp")
+        .join(Uuid::new_v4().to_string());
+    let profile = Profile::open(root.join("data"), 31321).unwrap();
+    let dir = root.join("copy");
+    let source = profile.settings_path();
+    let target = dir.join("mcp_settings.json");
+    for bytes in [
+        br#"{"mcpServers":{}}"#.as_slice(),
+        br#"{"mcpServers": {"test": {"enabled":false}}}"#,
+    ] {
+        fs::write(&source, bytes).unwrap();
+        backup_settings(&source, &dir).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+    }
+    assert!(backup_settings(&source, &profile.dir).is_err());
+    let saved = fs::read(&target).unwrap();
+    fs::write(&source, "{").unwrap();
+    assert!(backup_settings(&source, &dir).is_err());
+    assert_eq!(fs::read(&target).unwrap(), saved);
+    fs::remove_dir_all(root).unwrap();
 }

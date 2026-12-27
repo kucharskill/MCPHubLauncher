@@ -29,6 +29,7 @@ pub fn load(dir: &Path) -> io::Result<Value> {
         .as_object_mut()
         .ok_or_else(|| io::Error::other("Invalid launcher settings"))?;
     let count = fields.len();
+    fields.entry("profileBackupDir").or_insert(json!(""));
     fields.entry("updatePath").or_insert(json!(API));
     fields.entry("hubPort").or_insert(json!(HUB_PORT));
     fields.entry("httpPort").or_insert(json!(HTTP_PORT));

@@ -1,68 +1,42 @@
-use std::{
-    env,
-    path::PathBuf,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{io, process::Command};
 
-const PACKAGE: &str = "@samanhappy/mcphub@latest";
-
-fn locate(name: &str) -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH")?)
+#[cfg(windows)]
+pub(crate) fn resolve(path: &std::ffi::OsStr, bin: &std::path::Path) -> io::Result<Command> {
+    use std::env;
+    let installed = env::split_paths(path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
-}
-
-async fn available(cmd: &Command) -> bool {
-    let mut probe = tokio::process::Command::new(cmd.get_program());
-    probe
-        .args(cmd.get_args())
-        .arg("--version")
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    probe.creation_flags(0x0800_0000);
-    matches!(tokio::time::timeout(Duration::from_secs(10),probe.status()).await,Ok(Ok(status)) if status.success())
-}
-
-pub(super) fn candidates() -> impl Iterator<Item = (Command, bool)> {
-    [
-        ("chub", Some("bunx"), true),
-        ("chub", Some("npx"), false),
-        ("bun", Some("x"), true),
-        ("npx", None, false),
-    ]
-    .into_iter()
-    .filter_map(|(name, prefix, bun)| {
-        let filename = if cfg!(windows) {
-            if name == "npx" {
-                "npx.cmd".into()
-            } else {
-                format!("{name}.exe")
-            }
-        } else {
-            name.to_string()
-        };
-        let exe = locate(&filename)?;
-        let mut cmd = Command::new(exe);
-        cmd.args(prefix);
-        Some((cmd, bun))
-    })
-}
-
-pub(super) async fn prepare(cmd: &mut Command, bun: bool) -> bool {
-    if !available(cmd).await {
-        return false;
-    }
-    if bun {
-        // JSON profiles do not use the native SQLite addon.
-        cmd.args(["--bun", "--ignore-scripts"]);
+        .map(|dir| dir.join("chub.exe"))
+        .find(|exe| exe.is_file());
+    let mut cmd = if let Some(exe) = installed {
+        Command::new(exe)
     } else {
-        cmd.args(["-y", "--prefer-online"]);
-    }
-    cmd.arg(PACKAGE);
-    true
+        let exe = bin.join("chub.exe");
+        if !exe.is_file() {
+            crate::update::install_chub(bin)?;
+        }
+        let mut command = Command::new(exe);
+        let dirs = std::iter::once(bin.to_owned())
+            .chain(env::split_paths(path).filter(|p| !p.as_os_str().is_empty()));
+        command.env("PATH", env::join_paths(dirs).map_err(io::Error::other)?);
+        command
+    };
+    cmd.arg("bunx");
+    Ok(cmd)
+}
+
+pub(crate) async fn command() -> io::Result<Command> {
+    #[cfg(windows)]
+    let mut cmd = tokio::task::spawn_blocking(|| {
+        let bin = std::env::current_exe()?.with_file_name("bin");
+        resolve(&std::env::var_os("PATH").unwrap_or_default(), &bin)
+    })
+    .await??;
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut cmd = Command::new("bun");
+        cmd.arg("x");
+        cmd
+    };
+    cmd.args(["--bun", "--ignore-scripts", "@samanhappy/mcphub@latest"]);
+    Ok(cmd)
 }
