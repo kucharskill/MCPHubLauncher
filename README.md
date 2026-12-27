@@ -14,7 +14,7 @@ irm https://raw.githubusercontent.com/kucharskill/MCPHubLauncher/main/install.ps
 
 Run the same command to reinstall. You can also download the [executable](https://github.com/kucharskill/MCPHubLauncher/releases/latest/download/mcphub-launcher.exe) into any writable folder.
 
-Each HTTP server start checks for updates in the background. The launcher creates `mcphub-launcher.json` beside the executable with `updatePath` set to the public GitHub release API. No GitHub account is required. To use a local build, set `{"updatePath":"C:/build/mcphub-launcher.exe"}`. Both sources use SHA-256. A verified replacement takes effect on the next launch. Failed checks leave the current version running.
+Each HTTP server start checks for updates in the background. The launcher creates `mcphub-launcher.json` beside the executable with `updatePath` set to the public GitHub release API. No GitHub account is required. For a local build, set `updatePath` to an absolute path or a path relative to the launcher, such as `../target/release/mcphub-launcher.exe`. If the file is missing or unreadable, the launcher checks GitHub. Both sources use SHA-256. A verified replacement takes effect on the next launch. Failed checks leave the current version running.
 
 The launcher requests `@samanhappy/mcphub@latest` when starting MCPHub. It tries `chub bunx --bun --ignore-scripts`, `chub npx`, `bun x --bun --ignore-scripts`, then `npx.cmd`. An active hub keeps its version.
 
@@ -32,7 +32,7 @@ Click the launcher icon in the Windows notification area. Use **Copy URL** and *
 
 Only one HTTP server runs per profile. Starting the launcher again opens its window. Closing or minimizing the window hides it. Right-click the icon and choose **Exit** to stop the launcher.
 
-Use `--http-port` to choose a preferred port. Each start tries that port first, then a free port if necessary. The launcher writes its PID and port to `runtime.json`. The file can outlive the process. Verify the listener before sending credentials and update clients with a fixed URL if the port changes.
+Edit `httpPort` (default `31322`) and `hubPort` (default `31321`) in `mcphub-launcher.json` to choose preferred ports. The flags `--http-port` and `--port` override them for one launch. Each start tries that port first, then a free port if necessary. The launcher writes its PID and port to `runtime.json`. The file can outlive the process. Verify the listener before sending credentials and update clients with a fixed URL if the port changes.
 
 Select **Start with Windows** to launch the app at sign-in for your Windows account. Choose **Restart launcher** to apply a verified update. Restarting closes HTTP connections and resets the dashboard counters. MCPHub keeps running. Wait for active calls to finish.
 
@@ -60,7 +60,7 @@ To override these defaults, set values from 1 to 2,147,483,647 in whole millisec
 
 Changing only `options.timeout` or `options.maxTotalTimeout` preserves the cached catalog. When a refresh takes more than 300 ms, it can return that snapshot as `catalogSource: last_known` and update it when MCPHub replies. Tool calls use the live hub. On first use, fetching an uncached catalog waits for the hub. Startup may also prompt MCPHub to populate its own missing backend catalogs.
 
-The default profile is `%LOCALAPPDATA%\MCPHubLauncher\data`, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, pass both `--profile-dir` and a free `--port`. The internal hub stays up when the HTTP launcher stops. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
+The default profile is the `data` folder beside the executable, with preferred internal MCPHub port `31321`. When starting MCPHub, the launcher selects a free fallback if necessary and records the selected port in `hub-port.json`. A running hub keeps its port until it exits. The profile contains `mcp_settings.json`, the catalog cache, and `hub.log`. For a separate instance, pass both `--profile-dir` and a free `--port`. The internal hub stays up when the HTTP launcher stops. Its logs can include backend diagnostics, and its profile holds the local hub credentials.
 
 Register a trusted server with `add_integration({"server":"echo","config":{"type":"stdio","command":"node","args":["C:/tools/echo.mjs"],"startOnDemand":true}})`. The launcher verifies enabled servers and returns the live tool count. Use `get_integration({"server":"echo"})` to read the status and configuration, then pass the complete native configuration to `edit_integration`. Keep MCPHub's `hiddenValues` for unchanged secrets. Clients can run commands and access sensitive settings. Only connect trusted clients.
 

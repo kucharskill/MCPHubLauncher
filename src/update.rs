@@ -2,7 +2,8 @@ mod http;
 #[cfg(test)]
 mod tests;
 use crate::install_cleanup;
-use serde_json::{Value, json};
+use crate::settings::{self, API};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
@@ -12,9 +13,6 @@ use std::{
 };
 
 const UPDATE_BUDGET: Duration = Duration::from_secs(30);
-const API: &str = "https://api.github.com/repos/kucharskill/MCPHubLauncher/releases/latest";
-const CONFIG: &str = "mcphub-launcher.json";
-
 pub struct Guard(Arc<Mutex<bool>>);
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -127,32 +125,25 @@ fn attempt(
 ) -> io::Result<bool> {
     let _lock = install_cleanup::lock(directory)?;
     install_cleanup::clean(directory);
-    let config = directory.join(CONFIG);
-    let state: Value = match crate::profile::read_json(&config) {
-        Ok(value) => value,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let value = json!({"updatePath":API});
-            crate::profile::write_json(&config, &value)?;
-            value
-        }
-        Err(e) => return Err(e),
-    };
+    let state = settings::load(directory)?;
     let source = state["updatePath"]
         .as_str()
         .ok_or_else(|| io::Error::other("invalid updatePath"))?;
-    let (expected, url) = if source == API {
-        let (sha, url) = github_asset(&mut get, deadline)?;
-        (sha, Some(url))
+    let path = directory.join(source);
+    let local = if source == API || source.contains("://") {
+        None
     } else {
-        let path = Path::new(source);
-        if !path.is_absolute() {
-            return Err(io::Error::other("expected an absolute update path"));
+        path.metadata()
+            .ok()
+            .filter(|m| m.is_file() && (1..=MAX_SIZE as u64).contains(&m.len()))
+            .and_then(|_| digest(&path).ok())
+    };
+    let (expected, url) = match local {
+        Some(sha) => (sha, None),
+        None => {
+            let (sha, url) = github_asset(&mut get, deadline)?;
+            (sha, Some(url))
         }
-        let meta = path.metadata()?;
-        if !meta.is_file() || !(1..=MAX_SIZE as u64).contains(&meta.len()) {
-            return Err(io::Error::other("invalid local update file"));
-        }
-        (digest(path)?, None)
     };
     if expected == digest(&directory.join("mcphub-launcher.exe"))? {
         return Ok(false);
@@ -164,7 +155,7 @@ fn attempt(
         if let Some(url) = url {
             get(&url, &mut file, MAX_SIZE, deadline)?;
         } else {
-            io::copy(&mut fs::File::open(source)?, &mut file)?;
+            io::copy(&mut fs::File::open(&path)?, &mut file)?;
         }
         file.sync_all()?;
     }

@@ -13,6 +13,7 @@ mod hub;
 #[cfg(windows)]
 mod install_cleanup;
 mod profile;
+mod settings;
 mod tools;
 #[cfg(windows)]
 mod update;
@@ -84,7 +85,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(dir) => dir,
         None => profile::default_dir()?,
     };
-    let profile = Profile::open(dir, options.port.unwrap_or(profile::DEFAULT_PORT))?;
+    let config = env::current_exe()?.with_file_name(settings::CONFIG);
+    let (hub_port, http_port) = settings::ports(&profile::read_json(&config).unwrap_or_default());
+    let profile = Profile::open(dir, options.port.unwrap_or(hub_port))?;
     let hub = Hub::new(profile)?;
     #[cfg(windows)]
     {
@@ -119,7 +122,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if env::args_os().any(|a| a == "--relaunch") {
         gui::wait_for_exit(&hub.profile.dir)?;
     }
-    let Some(listener) = http::bind(&hub, options.http_port.unwrap_or(31322))? else {
+    let Some(listener) = http::bind(&hub, options.http_port.unwrap_or(http_port))? else {
         return Ok(());
     };
     #[cfg(windows)]

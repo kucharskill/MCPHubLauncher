@@ -1,4 +1,6 @@
 use super::*;
+use crate::settings::CONFIG;
+use serde_json::json;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -60,7 +62,10 @@ fn fresh_installation_creates_config_and_checks_every_start() {
         );
         assert!(result.is_err());
         assert_eq!(calls, 1);
-        assert_eq!(state(&directory), json!({"updatePath":API}));
+        assert_eq!(
+            state(&directory),
+            json!({"updatePath":API,"hubPort":31321,"httpPort":31322})
+        );
     }
 }
 #[test]
@@ -98,7 +103,10 @@ fn different_digest_downloads_and_replaces_the_image() {
         .collect();
     assert_eq!(backups.len(), 1);
     assert_eq!(fs::read(backups[0].path()).unwrap(), b"old-image");
-    assert_eq!(state(&directory), json!({"updatePath":API}));
+    assert_eq!(
+        state(&directory),
+        json!({"updatePath":API,"hubPort":31321,"httpPort":31322})
+    );
     no_staging(&directory);
 }
 
@@ -388,7 +396,10 @@ fn dropping_the_startup_guard_waits_only_for_the_swap_section() {
 fn live_github_update() {
     let directory = directory();
     attempt(&directory, &Mutex::new(false), deadline(), http::get).unwrap();
-    assert_eq!(state(&directory), json!({"updatePath":API}));
+    assert_eq!(
+        state(&directory),
+        json!({"updatePath":API,"hubPort":31321,"httpPort":31322})
+    );
     let file = fs::read(directory.join("mcphub-launcher.exe")).unwrap();
     assert!(file.len() > 100_000);
     assert!(file.starts_with(b"MZ"));
@@ -412,7 +423,7 @@ fn local_update_uses_digest_without_network_and_preserves_settings() {
         b"local-image"
     );
     assert_eq!(state(&directory)["updatePath"], record["updatePath"]);
-    assert_eq!(state(&directory), record);
+    assert_eq!(state(&directory)["other"], 42);
     let before = directory
         .join("mcphub-launcher.exe")
         .metadata()
@@ -441,35 +452,28 @@ fn local_update_uses_digest_without_network_and_preserves_settings() {
 }
 
 #[test]
-fn broken_local_update_never_falls_back_to_github() {
-    for path in [
-        "relative.exe".to_string(),
-        directory()
-            .join("missing.exe")
-            .to_string_lossy()
-            .into_owned(),
-    ] {
-        let directory = directory();
-        let mut record = json!({"other":42});
-        record["updatePath"] = json!(path);
-        save(&directory, &record).unwrap();
-        assert!(
-            attempt(
-                &directory,
-                &Mutex::new(false),
-                deadline(),
-                |_, _, _, _| panic!("no network")
-            )
-            .is_err()
-        );
-        assert_eq!(
-            fs::read(directory.join("mcphub-launcher.exe")).unwrap(),
-            b"old-image"
-        );
-        no_staging(&directory);
-    }
+fn missing_local_uses_github_until_the_relative_build_returns() {
+    let dir = directory();
+    let record = json!({"updatePath":"local.exe","httpPort":32111,"hubPort":32112});
+    save(&dir, &record).unwrap();
+    attempt(&dir, &Mutex::new(false), deadline(), |url, out, _, _| {
+        if url == API {
+            out.write_all(&serde_json::to_vec(&release("v1")).unwrap())
+        } else {
+            out.write_all(b"new-image")
+        }
+    })
+    .unwrap();
+    let installed = dir.join("mcphub-launcher.exe");
+    assert_eq!(fs::read(&installed).unwrap(), b"new-image");
+    fs::write(dir.join("local.exe"), b"local-image").unwrap();
+    attempt(&dir, &Mutex::new(false), deadline(), |_, _, _, _| {
+        panic!("network")
+    })
+    .unwrap();
+    assert_eq!(fs::read(installed).unwrap(), b"local-image");
+    assert_eq!(state(&dir), record);
 }
-
 #[test]
 fn mismatched_asset_digest_preserves_installed_image() {
     let directory = directory();

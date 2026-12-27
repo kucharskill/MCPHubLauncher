@@ -10,11 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const DEFAULT_PORT: u16 = 31321;
-
 #[derive(Deserialize, Serialize)]
 struct Credentials {
-    port: u16,
     token: String,
     jwt_secret: String,
     admin_password: String,
@@ -87,7 +84,6 @@ impl Profile {
                     ));
                 }
                 let credentials = Credentials {
-                    port,
                     token: format!("mcphub_{}", secret()),
                     jwt_secret: secret(),
                     admin_password: format!("Aa1!{}", secret()),
@@ -97,12 +93,6 @@ impl Profile {
             }
             Err(error) => return Err(error),
         };
-        if credentials.port != port {
-            return Err(io::Error::other(format!(
-                "This profile already uses port {}. Pass that port or select a different profile directory.",
-                credentials.port
-            )));
-        }
         let profile = Self {
             dir,
             port,
