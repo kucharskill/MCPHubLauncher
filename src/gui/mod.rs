@@ -1,4 +1,5 @@
 mod autostart;
+mod inventory;
 mod table;
 mod tray;
 use crate::{dashboard, hub::Hub, update};
@@ -133,7 +134,7 @@ fn run(port: u16, hub: Hub) -> w::AnyResult<()> {
     let status = label(49);
     let resources = label(71);
     let counts = label(93);
-    let table = table::Table::new(&wnd);
+    let table = table::Table::new(&wnd, hub.profile.clone());
     let auto = gui::CheckBox::new(
         &wnd,
         gui::CheckBoxOpts {

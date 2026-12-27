@@ -40,7 +40,9 @@ Edit `httpPort` (default `31322`) and `hubPort` (default `31321`) in `mcphub-lau
 
 Select **Start with Windows** to launch the app at sign-in for your Windows account. Choose **Restart launcher** to apply a verified update. Restarting closes HTTP connections and resets the dashboard counters. MCPHub keeps running. Wait for active calls to finish.
 
-The dashboard groups calls and connection events by most recent activity. It shows successes, errors, active calls and response times since startup. Click a column heading to sort. Counters stay in memory. Every 30 seconds, Windows reports working sets for launchers with the same executable name, this profile's MCPHub and its descendants. An asterisk marks a partial memory total.
+Click an integration in the dashboard to expand its cached tools, or use the right and left arrow keys. Hover over a name for its description. The count shows the last known number of tools. Blank statistics mean no activity since launch. The dashboard reads local files only, including expired catalogs. Expanding a group never starts its server.
+
+The dashboard sorts groups and their operations by most recent activity. It shows successes, errors, active calls and response times since startup. Click a column heading to sort. Counters stay in memory. Every 30 seconds, Windows reports working sets for launchers with the same executable name, this profile's MCPHub and its descendants. An asterisk marks a partial memory total.
 
 Redirect stderr to keep a plain text log with UTC timestamps. Match each tool's `BEGIN` line to its `OK` or `ERROR` line by number. The log omits request and response payloads.
 

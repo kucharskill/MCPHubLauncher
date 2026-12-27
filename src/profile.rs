@@ -195,13 +195,17 @@ impl Profile {
         &self.credentials.jwt_secret
     }
 
-    pub fn servers(&self) -> io::Result<BTreeMap<String, Value>> {
+    pub fn registrations(&self) -> io::Result<BTreeMap<String, Value>> {
         #[derive(Deserialize)]
         struct Settings {
             #[serde(rename = "mcpServers")]
             servers: BTreeMap<String, Value>,
         }
-        let mut servers = read_json::<Settings>(&self.settings_path())?.servers;
+        Ok(read_json::<Settings>(&self.settings_path())?.servers)
+    }
+
+    pub fn servers(&self) -> io::Result<BTreeMap<String, Value>> {
+        let mut servers = self.registrations()?;
         servers.retain(|_, v| v.is_object() && v["enabled"] != false);
         Ok(servers)
     }
@@ -220,7 +224,7 @@ impl Profile {
     }
 }
 
-fn catalog_key(server: &str, mut config: Value) -> io::Result<String> {
+pub(crate) fn catalog_key(server: &str, mut config: Value) -> io::Result<String> {
     if let Some(fields) = config.as_object_mut() {
         fields.remove("instructions");
     }

@@ -144,7 +144,11 @@ pub fn event(name: &str, error: bool) {
 pub fn sample(hub: &crate::hub::Hub) {
     if let Ok((ram, count, summary)) = processes::snapshot(hub) {
         if active() {
-            let integrations = hub.profile.servers().ok().map(|servers| servers.len());
+            let integrations = hub
+                .profile
+                .registrations()
+                .ok()
+                .map(|servers| servers.len());
             update(|s| {
                 s.resources = summary;
                 s.integrations = integrations;
