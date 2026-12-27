@@ -47,14 +47,6 @@ fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
                 )?;
                 return Ok(None);
             }
-            Some("--version" | "-V") => {
-                writeln!(
-                    io::stdout().lock(),
-                    "mcphub-launcher {}",
-                    option_env!("MCPHUB_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-                )?;
-                return Ok(None);
-            }
             Some("--profile-dir") => {
                 options.profile_dir =
                     Some(args.next().ok_or("--profile-dir requires a path")?.into())

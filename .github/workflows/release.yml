@@ -40,7 +40,6 @@ jobs:
           ./install.ps1 -ReleaseDirectory $release.FullName -InstallDir $installed
           ./install.ps1 -ReleaseDirectory $release.FullName -InstallDir $installed
           $env:HUB_BINARY = Join-Path $installed 'mcphub-launcher.exe'
-          if ((& $env:HUB_BINARY --version | Out-String).Trim() -ne "mcphub-launcher $env:MCPHUB_RELEASE_VERSION") { throw 'Incorrect release version.' }
           @{updatePath=(Join-Path $release.FullName 'mcphub-launcher.exe')} | ConvertTo-Json | Set-Content (Join-Path $installed 'mcphub-launcher.json') -Encoding utf8NoBOM
           $env:HUB_TEST_LIVE = '1'
           Set-Location $installed
