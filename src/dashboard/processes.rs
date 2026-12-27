@@ -134,13 +134,13 @@ pub(super) fn snapshot(hub: &crate::hub::Hub) -> io::Result<(usize, usize, Strin
             }
         }
         total += sum;
-        format!("{:>6}{:>10.1} MiB", ids.len(), sum as f64 / 1048576.)
+        format!("{} / {:.1} MiB", ids.len(), sum as f64 / 1048576.)
     };
     let a = group(&launchers);
     let b = group(&hubs);
     let c = group(&tree);
     let summary = format!(
-        " {a}\n {b}\n {c}\n {:>6}{:>10.1} MiB{}",
+        "Launchers  {a}     MCPHub  {b}     Children  {c}     Total  {} / {:.1} MiB{}",
         count + hubs.len() + tree.len(),
         total as f64 / 1048576.,
         if missing { "*" } else { "" }

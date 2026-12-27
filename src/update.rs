@@ -25,6 +25,20 @@ impl Drop for Guard {
     }
 }
 
+use std::sync::atomic::{AtomicU8, Ordering};
+static STATUS: AtomicU8 = AtomicU8::new(0);
+pub fn checking() -> bool {
+    STATUS.load(Ordering::Acquire) == 1
+}
+pub fn status() -> &'static str {
+    match STATUS.load(Ordering::Acquire) {
+        1 => "Checking for updates...",
+        2 => "Up to date",
+        3 => "Update ready. Restart to apply.",
+        4 => "Update check unavailable",
+        _ => "",
+    }
+}
 pub fn start() -> Option<Guard> {
     let executable = std::env::current_exe().ok()?;
     if executable.file_name()? != "mcphub-launcher.exe" {
@@ -34,11 +48,18 @@ pub fn start() -> Option<Guard> {
     let stopped = Arc::new(Mutex::new(false));
     let cancel = stopped.clone();
     let deadline = Instant::now() + UPDATE_BUDGET;
+    STATUS.store(1, Ordering::Release);
     std::thread::Builder::new()
         .name("mcp-update".into())
         .spawn(move || {
-            let _ = attempt(&directory, &cancel, deadline, http::get);
+            let state = match attempt(&directory, &cancel, deadline, http::get) {
+                Ok(true) => 3,
+                Ok(false) => 2,
+                Err(_) => 4,
+            };
+            STATUS.store(state, Ordering::Release);
         })
+        .map_err(|_| STATUS.store(4, Ordering::Release))
         .ok()?;
     Some(Guard(stopped))
 }
@@ -103,7 +124,7 @@ fn attempt(
     stopped: &Mutex<bool>,
     deadline: Instant,
     mut get: impl FnMut(&str, &mut dyn io::Write, usize, Instant) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let _lock = install_cleanup::lock(directory)?;
     install_cleanup::clean(directory);
     let config = directory.join(CONFIG);
@@ -134,7 +155,7 @@ fn attempt(
         (digest(path)?, None)
     };
     if expected == digest(&directory.join("mcphub-launcher.exe"))? {
-        return Ok(());
+        return Ok(false);
     }
     remaining(deadline)?;
     let (id, incoming) = staging(directory);
@@ -150,7 +171,8 @@ fn attempt(
     if digest(&incoming.0)? != expected {
         return Err(io::Error::other("asset SHA-256 mismatch"));
     }
-    replace(directory, incoming, &id, stopped, deadline)
+    replace(directory, incoming, &id, stopped, deadline)?;
+    Ok(true)
 }
 
 fn staging(directory: &Path) -> (String, Incoming) {

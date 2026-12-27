@@ -565,7 +565,7 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
   }
 });
 function httpClient(dir, port, preferred = 31322, environment = {...env,MCPHUB_STDIO_LOG:'off'}) {
-  const child = spawn(binary, ['--port', String(port), '--profile-dir', dir, '--http-port', String(preferred)], {
+  const child = spawn(binary, ['--headless', '--port', String(port), '--profile-dir', dir, '--http-port', String(preferred)], {
     env: { ...environment, TEMP: dir, TMP: dir, TMPDIR: dir },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });

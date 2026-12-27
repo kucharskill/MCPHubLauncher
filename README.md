@@ -28,17 +28,19 @@ Start the launcher before connecting a client. Streamable HTTP is the only clien
 & "$env:LOCALAPPDATA\MCPHubLauncher\mcphub-launcher.exe"
 ```
 
-Use the printed URL (normally `http://127.0.0.1:31322/mcp`) and the single line on stdout as your bearer token. The URL and logs go to stderr. Keep stdout and terminal history private. The token grants tool and administration access. The endpoint rejects requests with an Origin header. Check that `tools/list` includes `get_tools`.
+Click the launcher icon in the Windows notification area. Use **Copy URL** and **Copy token** to configure your client. The usual URL is `http://127.0.0.1:31322/mcp`. Keep the bearer token private. It grants tool and administration access. The endpoint rejects requests with an Origin header. Check that `tools/list` includes `get_tools`.
 
-Only one HTTP server runs per profile. A second invocation reads the same token from `%LOCALAPPDATA%\MCPHubLauncher\data\http-token.json`, prints it to stdout, reports the PID and URL on stderr, and exits with code 0. To restart HTTP, run the command again.
+Only one HTTP server runs per profile. Starting the launcher again opens its window. Closing or minimizing the window hides it. Right-click the icon and choose **Exit** to stop the launcher.
 
 Use `--http-port` to choose a preferred port. Each start tries that port first, then a free port if necessary. The launcher writes its PID and port to `runtime.json`. The file can outlive the process. Verify the listener before sending credentials and update clients with a fixed URL if the port changes.
 
-In an interactive terminal, the HTTP dashboard fills the window and resizes with it. Scroll with the mouse wheel, arrow keys, `PgUp`, `PgDn`, `Home` or `End`. The header stays in place while rows update. Press `Ctrl+C` to stop the HTTP server and restore the previous screen.
+Select **Start with Windows** to launch the app at sign-in for your Windows account. Choose **Restart launcher** to apply a verified update. Restarting closes HTTP connections and resets the dashboard counters. MCPHub keeps running. Wait for active calls to finish.
 
-The HTTP console groups calls and connection events by most recent activity. It shows successes, errors, active calls and response times since startup. Counters stay in memory. Every 30 seconds, Windows reports working sets for launchers with the same executable name, this profile's MCPHub and its descendants. An asterisk marks a partial memory total.
+The dashboard groups calls and connection events by most recent activity. It shows successes, errors, active calls and response times since startup. Click a column heading to sort. Counters stay in memory. Every 30 seconds, Windows reports working sets for launchers with the same executable name, this profile's MCPHub and its descendants. An asterisk marks a partial memory total.
 
 Redirect stderr to keep a plain text log with UTC timestamps. Match each tool's `BEGIN` line to its `OK` or `ERROR` line by number. The log omits request and response payloads.
+
+For automation, use `--headless` with redirected streams. The launcher writes the bearer token to stdout and diagnostics to stderr. Keep these streams private.
 
 ## Tool timeouts
 
@@ -54,7 +56,7 @@ To override these defaults, set values from 1 to 2,147,483,647 in whole millisec
 - `call({"tool":"echo.repeat","arguments":{"text":"hello"}})` runs the selected tool. Replace `echo.repeat` with a name returned by `get_tools`. For recognized argument errors, the launcher includes the cached input schema if available.
 - `add_integration`, `get_integration` and `edit_integration` use the MCPHub server API.
 - `reload_integration` reconnects a selected integration and refreshes its catalog. `delete_integration` removes its registration. Both accept the integration name in `server`.
-- To restart MCPHub on Windows, use `reload_integration({"all":true})` without `server`, run `mcphub-launcher.exe --restart-hub`, or press `R` then `Y` in the HTTP dashboard. This interrupts active MCP calls across the profile. The launcher clears tool catalogs and starts MCPHub using `@latest`. The HTTP listener stays up and on-demand integrations start on next use.
+- To restart MCPHub on Windows, use `reload_integration({"all":true})` without `server` or run `mcphub-launcher.exe --restart-hub`. This interrupts active MCP calls across the profile. The launcher clears tool catalogs and starts MCPHub using `@latest`. The HTTP listener stays up and on-demand integrations start on next use.
 
 Changing only `options.timeout` or `options.maxTotalTimeout` preserves the cached catalog. When a refresh takes more than 300 ms, it can return that snapshot as `catalogSource: last_known` and update it when MCPHub replies. Tool calls use the live hub. On first use, fetching an uncached catalog waits for the hub. Startup may also prompt MCPHub to populate its own missing backend catalogs.
 

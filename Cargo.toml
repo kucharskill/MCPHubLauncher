@@ -7,11 +7,10 @@ license = "MIT"
 repository = "https://github.com/kucharskill/MCPHubLauncher"
 
 [dependencies]
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["base64", "client", "server", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
@@ -20,7 +19,8 @@ tokio = { version = "1", features = ["rt", "macros", "process", "io-util", "sync
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
+winsafe = { version = "0.0.29", features = ["gui"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_UI_HiDpi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
 
 [profile.release]
 opt-level = "s"

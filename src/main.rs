@@ -1,3 +1,10 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(windows)]
+mod gui;
+#[cfg(windows)]
+fn headless() -> bool {
+    std::env::args_os().any(|a| a == "--headless")
+}
 mod catalog;
 mod dashboard;
 mod diagnostics;
@@ -13,7 +20,11 @@ mod usage;
 
 use hub::Hub;
 use profile::Profile;
-use std::{env, io, path::PathBuf};
+use std::{
+    env,
+    io::{self, Write},
+    path::PathBuf,
+};
 
 #[derive(Default)]
 struct Options {
@@ -30,16 +41,18 @@ fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h") => {
-                println!(
-                    "Usage: mcphub-launcher [--profile-dir PATH] [--port PORT] [--http-port PORT] [--restart-hub]\n--restart-hub interrupts all MCP operations and clears tool catalogs."
-                );
+                writeln!(
+                    io::stdout().lock(),
+                    "Usage: mcphub-launcher [--profile-dir PATH] [--port PORT] [--http-port PORT] [--headless] [--restart-hub]\n--restart-hub interrupts all MCP operations and clears tool catalogs."
+                )?;
                 return Ok(None);
             }
             Some("--version" | "-V") => {
-                println!(
+                writeln!(
+                    io::stdout().lock(),
                     "mcphub-launcher {}",
                     option_env!("MCPHUB_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-                );
+                )?;
                 return Ok(None);
             }
             Some("--profile-dir") => {
@@ -47,7 +60,7 @@ fn options() -> Result<Option<Options>, Box<dyn std::error::Error>> {
                     Some(args.next().ok_or("--profile-dir requires a path")?.into())
             }
             // Existing scheduled commands may still pass the old flag.
-            Some("--http-only") => {}
+            Some("--http-only" | "--headless" | "--relaunch") => {}
             Some("--port" | "--http-port") => {
                 let port = args
                     .next()
@@ -99,12 +112,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if options.restart_hub {
-        println!("{}", hub.restart().await.map_err(io::Error::other)?);
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            hub.restart().await.map_err(io::Error::other)?
+        )?;
         return Ok(());
     }
     if options.launch_hub {
         hub.launch().await.map_err(io::Error::other)?;
         return Ok(());
+    }
+    #[cfg(windows)]
+    if env::args_os().any(|a| a == "--relaunch") {
+        gui::wait_for_exit(&hub.profile.dir)?;
     }
     let Some(listener) = http::bind(&hub, options.http_port.unwrap_or(31322))? else {
         return Ok(());
@@ -133,6 +154,10 @@ async fn main() {
     diagnostics::record(serde_json::json!({"event":"shutdown","error":result.is_err()}));
     if let Err(error) = result {
         eprintln!("mcphub-launcher: {error}");
+        #[cfg(windows)]
+        if env::args_os().len() == 1 {
+            gui::error(&error.to_string());
+        }
         std::process::exit(1);
     }
 }

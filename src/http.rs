@@ -39,6 +39,10 @@ pub struct Listener {
 
 // Keep credentials separate from stderr diagnostics. A detached server may have no stdout.
 fn print_token(token: &str) {
+    #[cfg(windows)]
+    if !crate::headless() {
+        return;
+    }
     let _ = writeln!(io::stdout().lock(), "{token}");
 }
 
@@ -57,6 +61,10 @@ pub fn bind(hub: &Hub, preferred: u16) -> io::Result<Option<Listener>> {
                 "Already running (PID {}) http://127.0.0.1:{}/mcp",
                 owner.pid, owner.port
             );
+            #[cfg(windows)]
+            if !crate::headless() {
+                crate::gui::show_owner(owner.pid);
+            }
             print_token(&hub.profile.http_token(false)?);
             return Ok(None);
         }

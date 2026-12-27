@@ -384,7 +384,7 @@ fn dropping_the_startup_guard_waits_only_for_the_swap_section() {
 }
 
 #[test]
-#[ignore = "downloads the latest public GitHub executable through native WinHTTP"]
+#[ignore = "downloads the latest public GitHub executable through reqwest"]
 fn live_github_update() {
     let directory = directory();
     attempt(&directory, &Mutex::new(false), deadline(), http::get).unwrap();
