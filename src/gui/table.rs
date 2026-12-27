@@ -9,7 +9,7 @@ use winsafe::{
     prelude::*,
 };
 
-type Cells = [String; 7];
+type Cells = [String; 8];
 #[derive(Clone, Copy, PartialEq, Default)]
 struct Sort {
     column: i32,
@@ -19,12 +19,13 @@ fn rows(state: &State, sort: Sort) -> Vec<Cells> {
     let mut rows: Vec<_> = state.rows.iter().collect();
     rows.sort_unstable_by(|(a, x), (b, y)| {
         let order = match sort.column {
-            1 => a.cmp(b),
-            2 => x.ok.cmp(&y.ok),
-            3 => x.errors.cmp(&y.errors),
-            4 => x.running.cmp(&y.running),
-            5 => x.last.cmp(&y.last),
-            6 => x.average().cmp(&y.average()),
+            1 => a.0.cmp(&b.0),
+            2 => a.1.cmp(&b.1),
+            3 => x.ok.cmp(&y.ok),
+            4 => x.errors.cmp(&y.errors),
+            5 => x.running.cmp(&y.running),
+            6 => x.last.cmp(&y.last),
+            7 => x.average().cmp(&y.average()),
             _ => x.order.cmp(&y.order),
         };
         (if sort.ascending {
@@ -35,10 +36,11 @@ fn rows(state: &State, sort: Sort) -> Vec<Cells> {
         .then_with(|| a.cmp(b))
     });
     rows.into_iter()
-        .map(|(name, r)| {
+        .map(|((integration, name), r)| {
             let fmt = |t: std::time::Duration| duration(t.as_secs_f64() * 1000.);
             [
                 r.time.clone(),
+                integration.clone(),
                 name.clone(),
                 r.ok.to_string(),
                 r.errors.to_string(),
@@ -66,10 +68,11 @@ impl Table {
             wnd,
             gui::ListViewOpts {
                 position: dpi(16, 118),
-                size: dpi(848, 382),
+                size: dpi(1008, 382),
                 columns: &[
                     ("Last use", 92),
-                    ("Operation", 300),
+                    ("Integration", 190),
+                    ("Operation", 270),
                     ("OK", 74),
                     ("Errors", 80),
                     ("Running", 88),
@@ -91,7 +94,7 @@ impl Table {
                 ascending: if e.iSubItem == old.column {
                     !old.ascending
                 } else {
-                    e.iSubItem == 1
+                    matches!(e.iSubItem, 1 | 2)
                 },
             });
             Ok(())
@@ -105,12 +108,12 @@ impl Table {
                 stage if stage == co::CDDS::ITEMPREPAINT | co::CDDS::SUBITEM => {
                     let col = e.iSubItem as usize;
                     if let Some(row) = data.borrow().cells.get(e.mcd.dwItemSpec)
-                        && (2..=4).contains(&col)
+                        && (3..=5).contains(&col)
                         && row[col] != "0"
                     {
                         e.clrText = match col {
-                            2 => w::COLORREF::from_rgb(0, 115, 74),
-                            3 => w::COLORREF::from_rgb(184, 40, 44),
+                            3 => w::COLORREF::from_rgb(0, 115, 74),
+                            4 => w::COLORREF::from_rgb(184, 40, 44),
                             _ => w::COLORREF::from_rgb(0, 95, 175),
                         };
                     }
@@ -158,7 +161,7 @@ mod tests {
         let mut s = State::default();
         for (id, ok, order) in [("alpha", 12, 1), ("beta", 2, 2)] {
             s.rows.insert(
-                id.into(),
+                ("integration".into(), id.into()),
                 Row {
                     ok,
                     order,
@@ -166,15 +169,15 @@ mod tests {
                 },
             );
         }
-        assert_eq!(rows(&s, Sort::default())[0][1], "beta");
+        assert_eq!(rows(&s, Sort::default())[0][2], "beta");
         assert_eq!(
             rows(
                 &s,
                 Sort {
-                    column: 2,
+                    column: 3,
                     ascending: false
                 }
-            )[0][1],
+            )[0][2],
             "alpha"
         );
     }

@@ -48,6 +48,60 @@ fn safe(name: &str) -> &str {
     }
 }
 
+// Attribute a batch to each integration once, without inspecting tool arguments.
+fn targets(name: &str, args: Option<&rmcp::model::JsonObject>) -> Vec<(String, String)> {
+    use crate::tools::{server_name, split_name};
+    let mut operation = safe(name);
+    let mut prefixes = std::collections::BTreeSet::new();
+    if let Some(args) = args {
+        let field = |key: &str| args.get(key).and_then(|v| v.as_str());
+        match name {
+            "call" => {
+                if let Some((prefix, tool)) = field("tool").and_then(|s| split_name(s).ok()) {
+                    prefixes.insert(prefix);
+                    operation = safe(tool);
+                }
+            }
+            "get_tools" => {
+                if let Some(prefix) = field("prefix").and_then(|s| server_name(s).ok()) {
+                    prefixes.insert(prefix);
+                }
+                for key in ["prefix", "tools"] {
+                    if let Some(items) = args.get(key).and_then(|v| v.as_array()) {
+                        for value in items.iter().filter_map(|v| v.as_str()) {
+                            let prefix = if key == "tools" {
+                                split_name(value).map(|p| p.0)
+                            } else {
+                                server_name(value)
+                            };
+                            if let Ok(prefix) = prefix {
+                                prefixes.insert(prefix);
+                                if prefixes.len() >= 1024 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "add_integration" | "get_integration" | "edit_integration" | "delete_integration"
+            | "reload_integration" => {
+                if let Some(server) = field("server").and_then(|s| server_name(s).ok()) {
+                    prefixes.insert(server);
+                }
+            }
+            _ => {}
+        }
+    }
+    if prefixes.is_empty() {
+        prefixes.insert("");
+    }
+    prefixes
+        .into_iter()
+        .map(|prefix| (prefix.to_owned(), operation.to_owned()))
+        .collect()
+}
+
 type Context = RequestContext<RoleServer>;
 impl ServerHandler for Handler {
     fn get_info(&self) -> ServerConfig {
@@ -136,7 +190,8 @@ impl ServerHandler for Handler {
             .strip_prefix("call ")
             .unwrap_or_else(|| safe(params.name.as_ref()))
             .to_owned();
-        let op = dashboard::begin(&tool);
+        let op =
+            dashboard::begin_targets(|| targets(params.name.as_ref(), params.arguments.as_ref()));
         if tool != "logs" {
             crate::diagnostics::request(id, &tool, &params);
         }
@@ -179,5 +234,53 @@ impl ServerHandler for Handler {
             );
         }
         result
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn integration_and_operation_labels() {
+        let labels = |name: &str, args: Value| targets(name, args.as_object());
+        let key = |p: &str, op: &str| (p.to_owned(), op.to_owned());
+        assert_eq!(
+            labels(
+                "call",
+                json!({"tool":"a.run.extra","arguments":{"server":"private"}})
+            ),
+            [key("a", "run.extra")]
+        );
+        assert_eq!(
+            labels("get_tools", json!({"prefix":"a"})),
+            [key("a", "get_tools")]
+        );
+        for args in [
+            json!({"prefix":["a","b","a"]}),
+            json!({"tools":["a.one","b.two","a.two"]}),
+        ] {
+            assert_eq!(
+                labels("get_tools", args),
+                [key("a", "get_tools"), key("b", "get_tools")]
+            );
+        }
+        for name in [
+            "add_integration",
+            "get_integration",
+            "edit_integration",
+            "delete_integration",
+            "reload_integration",
+        ] {
+            assert_eq!(labels(name, json!({"server":"x-y"})), [key("x-y", name)]);
+        }
+        for (name, args) in [
+            ("get_tools", json!({})),
+            ("reload_integration", json!({"all":true})),
+            ("logs", json!({"tool":"x.y"})),
+            ("call", json!({"tool":"invalid"})),
+        ] {
+            assert_eq!(labels(name, args), [key("", name)]);
+        }
     }
 }

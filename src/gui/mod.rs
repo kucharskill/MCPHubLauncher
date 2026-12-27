@@ -90,7 +90,7 @@ fn run(port: u16, hub: Hub) -> w::AnyResult<()> {
     let wnd = gui::WindowMain::new(gui::WindowMainOpts {
         title: TITLE,
         class_name: &tray::class(std::process::id()),
-        size: dpi(880, 560),
+        size: dpi(1040, 560),
         style: co::WS::OVERLAPPEDWINDOW | co::WS::CLIPCHILDREN,
         ..Default::default()
     });
@@ -99,7 +99,7 @@ fn run(port: u16, hub: Hub) -> w::AnyResult<()> {
             &wnd,
             gui::LabelOpts {
                 position: dpi(18, y),
-                size: dpi(844, 21),
+                size: dpi(1004, 21),
                 resize_behavior: (Horz::Resize, Vert::None),
                 ..Default::default()
             },
@@ -128,8 +128,8 @@ fn run(port: u16, hub: Hub) -> w::AnyResult<()> {
             },
         )
     };
-    let copy_url = button("Copy URL", 622, 12, Vert::None);
-    let copy_token = button("Copy token", 748, 12, Vert::None);
+    let copy_url = button("Copy URL", 782, 12, Vert::None);
+    let copy_token = button("Copy token", 908, 12, Vert::None);
     let status = label(49);
     let resources = label(71);
     let counts = label(93);
@@ -148,12 +148,12 @@ fn run(port: u16, hub: Hub) -> w::AnyResult<()> {
         &wnd,
         gui::LabelOpts {
             position: dpi(214, 521),
-            size: dpi(520, 25),
+            size: dpi(680, 25),
             resize_behavior: (Horz::Resize, Vert::Repos),
             ..Default::default()
         },
     );
-    let restart = button("Restart launcher", 748, 514, Vert::Repos);
+    let restart = button("Restart launcher", 908, 514, Vert::Repos);
     let win = wnd.clone();
     let check = auto.clone();
     wnd.on().wm_create(move |_| {

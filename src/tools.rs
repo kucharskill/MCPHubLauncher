@@ -89,7 +89,7 @@ pub(crate) fn tool(
     }).as_object().expect("tool schema object").clone()))
 }
 
-fn split_name(name: &str) -> Result<(&str, &str), String> {
+pub(crate) fn split_name(name: &str) -> Result<(&str, &str), String> {
     let (prefix, tool) = name
         .split_once('.')
         .filter(|(_, t)| !t.is_empty())
