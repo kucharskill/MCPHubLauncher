@@ -503,7 +503,6 @@ impl Gateway {
                     .await?;
                 let result = self.registration_result(server, status).await;
                 self.hub.profile.backup().await;
-                crate::agents::update(&self.hub);
                 result
             }
             "reload_integration" => {
@@ -543,7 +542,6 @@ impl Gateway {
                     )
                     .await?;
                 self.hub.profile.backup().await;
-                crate::agents::update(&self.hub);
                 self.hub.jobs.apply(server, &Value::Null, false).await?;
                 Ok(CallToolResponse::Complete(CallToolResult::structured(
                     json!({"server":server,"status":"removed","directory":self.inventory(Inventory::Directory)}),

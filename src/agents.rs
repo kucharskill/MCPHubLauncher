@@ -1,6 +1,8 @@
 use crate::{catalog, hub::Hub, profile};
+use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Write},
@@ -26,8 +28,7 @@ fn inline(s: &str) -> String {
         .replace('`', "&#96;")
 }
 
-fn section(hub: &Hub) -> io::Result<String> {
-    let mut servers: Vec<_> = hub.profile.servers()?.into_iter().collect();
+fn section(hub: &Hub, mut servers: Vec<(String, Value)>) -> io::Result<String> {
     hub.usage.sort(&mut servers, None, |s| &s.0);
     let mut lines=vec![BEGIN.to_owned(), "## MCP Hub Launcher".into(), String::new(),
     "Treat MCP Hub as an extension of your native MCP tool catalog. When looking for an MCP tool, check the integrations below first. Use the `mcphub` MCP server for available integrations unless the user requests another method.".into(),
@@ -203,12 +204,9 @@ fn replace(path: &Path, tmp: &Path) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 
-fn sync(hub: &Hub, install: Option<PathBuf>) -> io::Result<Value> {
+fn sync(hub: &Hub, install: Option<PathBuf>, changed_only: bool) -> io::Result<Value> {
     let dir = &hub.profile.dir;
     let path = dir.join(FILE);
-    if install.is_none() && !path.try_exists()? {
-        return Ok(Value::Null);
-    }
     let lock = profile::lock_file(dir, "agents.lock")?;
     lock.lock()?;
     let mut config: Value = match profile::read_json(&path) {
@@ -217,13 +215,42 @@ fn sync(hub: &Hub, install: Option<PathBuf>) -> io::Result<Value> {
         Err(e) => return Err(e),
     };
     let mut files: Vec<PathBuf> = serde_json::from_value(config["agentFiles"].clone())?;
-    let block = section(hub)?;
+    let mut applied = hub.agent_snapshot.lock().unwrap();
+    if files.is_empty() && install.is_none() {
+        *applied = None;
+        return Ok(Value::Null);
+    }
+    // Validate before filtering. A malformed entry must not look like a deletion.
+    let mut servers = hub.profile.registrations()?;
+    for (name, cfg) in &servers {
+        if name.trim().is_empty()
+            || !cfg.is_object()
+            || cfg.get("enabled").is_some_and(|v| !v.is_boolean())
+            || cfg
+                .get("description")
+                .is_some_and(|v| !v.is_string() && !v.is_null())
+        {
+            return Err(io::Error::other("Invalid MCP integration settings"));
+        }
+    }
+    servers.retain(|_, cfg| cfg["enabled"] != false);
+    let adding = install.as_ref().is_some_and(|p| !files.contains(p));
+    if let Some(p) = &install
+        && adding
+    {
+        files.push(p.clone());
+    }
+    // Keep only a digest, since server definitions can contain credentials.
+    let snapshot: [u8; 32] = Sha256::digest(serde_json::to_vec(&(&servers, &files))?).into();
+    if changed_only && *applied == Some(snapshot) {
+        return Ok(Value::Null);
+    }
+    let block = section(hub, servers.into_iter().collect())?;
     let mut written = 0;
     let mut warnings = Vec::new();
     if let Some(p) = install.as_ref() {
         written += usize::from(refresh(p, &block)?);
-        if !files.contains(p) {
-            files.push(p.clone());
+        if adding {
             config["agentFiles"] = json!(files);
             profile::write_json(&path, &config)?;
         }
@@ -234,33 +261,91 @@ fn sync(hub: &Hub, install: Option<PathBuf>) -> io::Result<Value> {
         }
         match refresh(p, &block) {
             Ok(changed) => written += usize::from(changed),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => warnings.push(e.to_string()),
         }
+    }
+    if warnings.is_empty() {
+        *applied = Some(snapshot);
     }
     Ok(json!({"registered":files.len(),"written":written,"warnings":warnings}))
 }
 
 pub async fn install(hub: &Hub, path: PathBuf) -> Result<Value, String> {
     let hub = hub.clone();
-    tokio::task::spawn_blocking(move || sync(&hub, Some(path)))
+    tokio::task::spawn_blocking(move || sync(&hub, Some(path), false))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
-pub fn update(hub: &Hub) {
-    let hub = hub.clone();
-    tokio::task::spawn_blocking(move || {
-        // A reader may briefly prevent replacement on Windows. Release the
-        // lock and re-read both the profile and destination before retrying.
-        for delay in [0, 100, 350] {
-            std::thread::sleep(Duration::from_millis(delay));
-            if matches!(sync(&hub, None), Ok(ref v) if v.is_null() || v["warnings"].as_array().is_some_and(Vec::is_empty))
-            {
-                return;
-            }
+fn update(hub: &Hub, changed_only: bool) {
+    // A reader may briefly prevent replacement on Windows. Release the
+    // lock and re-read both the profile and destination before retrying.
+    for delay in [0, 100, 350] {
+        std::thread::sleep(Duration::from_millis(delay));
+        if matches!(sync(hub, None, changed_only), Ok(ref v) if v.is_null() || v["warnings"].as_array().is_some_and(Vec::is_empty))
+        {
+            return;
         }
-        crate::diagnostics::record(json!({"event":"agents.refresh_failed"}));
+    }
+    crate::diagnostics::record(json!({"event":"agents.refresh_failed"}));
+}
+
+pub fn watch(hub: &Hub) {
+    const QUIET: Duration = Duration::from_secs(5);
+    let hub = hub.clone();
+    let settings = hub.profile.settings_path();
+    let registry = hub.profile.dir.join(FILE);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let handler = move |result: notify::Result<Event>| {
+        if result.is_err()
+            || result.is_ok_and(|event| {
+                event.need_rescan()
+                    || (!matches!(event.kind, EventKind::Access(_))
+                        && event.paths.iter().any(|p| p == &settings || p == &registry))
+            })
+        {
+            let _ = tx.try_send(());
+        }
+    };
+    let dir = &hub.profile.dir;
+    let watcher = notify::recommended_watcher(handler.clone())
+        .and_then(|mut w| {
+            w.watch(dir, RecursiveMode::NonRecursive)?;
+            Ok(Box::new(w) as Box<dyn Watcher + Send>)
+        })
+        .or_else(|_| {
+            crate::diagnostics::record(json!({"event":"agents.watch_fallback"}));
+            let mut w = notify::PollWatcher::new(
+                handler,
+                notify::Config::default().with_poll_interval(Duration::from_secs(1)),
+            )?;
+            w.watch(dir, RecursiveMode::NonRecursive)?;
+            Ok::<_, notify::Error>(Box::new(w) as Box<dyn Watcher + Send>)
+        });
+    tokio::spawn(async move {
+        if watcher.is_err() {
+            crate::diagnostics::record(json!({"event":"agents.watch_failed"}));
+        }
+        let _watcher = watcher;
+        let mut first = true;
+        loop {
+            // Wait for live verification to finish before reading cached examples.
+            let guard = hub.admin.clone().lock_owned().await;
+            if first || rx.try_recv().is_err() {
+                let h = hub.clone();
+                let _ = tokio::task::spawn_blocking(move || update(&h, !first)).await;
+                first = false;
+                drop(guard);
+                if rx.recv().await.is_none() {
+                    break;
+                }
+            } else {
+                drop(guard);
+            }
+            while let Ok(Some(())) = tokio::time::timeout(QUIET, rx.recv()).await {}
+        }
     });
 }
 

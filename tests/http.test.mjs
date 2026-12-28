@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, rename, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -433,8 +433,6 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.equal(await readFile(secondPath,'utf8'),'<!-- MCPHUB_START -->');
     await writeFile(secondPath,'Other instructions');
     assert.equal((await secondInstall()).structuredContent.registered,2);
-    // The usage flush must leave the file alone. Startup restores the section.
-    await writeFile(secondPath,'Other instructions');
     assert.deepEqual(JSON.parse(await readFile(join(dir,'agents.json'),'utf8')).agentFiles,[path,secondPath]);
     assert.equal(backendCalls,3);
     assert.equal(listRequests, 0);
@@ -449,6 +447,44 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.match(missing.content[0].text, /echo.unknown/);
     assert.match(brief.content[0].text,/echo.second[\s\S]*echo.other/);
     assert.match((await replacement.call('get_tools')).content[0].text,/echo[\s\S]*catalog_only/);
+    // No MCP traffic between the external edits and the checks below.
+    const requestsBeforeEdits = listRequests;
+    const replaceJson = async (target, value) => {
+      await writeFile(target+'.new',JSON.stringify(value));
+      await rename(target+'.new',target);
+    };
+    const description = async (file,text) => (await readFile(file,'utf8')).includes(text);
+    current.mcpServers.echo.description = 'Intermediate edit';
+    await replaceJson(settings,current);
+    await delay(2800);
+    current.mcpServers.echo.description = 'Final edit';
+    await replaceJson(settings,current);
+    await delay(3000);
+    assert.equal(await readFile(path,'utf8'),instructions);
+    await eventually(()=>description(path,'Final edit'));
+    await eventually(()=>description(secondPath,'Final edit'));
+    const agentStamp = (await stat(path)).mtimeMs;
+    await replaceJson(settings,current);
+    await delay(5500);
+    assert.equal((await stat(path)).mtimeMs,agentStamp);
+    await writeFile(settings,'{"mcpServers":{"echo":null}}');
+    await delay(5600);
+    assert.equal((await stat(path)).mtimeMs,agentStamp);
+    current.mcpServers.echo.description = 'Recovered edit';
+    await writeFile(settings,JSON.stringify(current));
+    await eventually(()=>description(path,'Recovered edit'),9000);
+    const extra = join(dir,'extra.md'), missingFile = join(dir,'absent.md');
+    await writeFile(extra,'Project notes');
+    await replaceJson(join(dir,'agents.json'),{agentFiles:[path,secondPath,missingFile,extra]});
+    await eventually(()=>description(extra,'Recovered edit'),9000);
+    assert.equal(existsSync(missingFile),false);
+    assert.equal(listRequests,requestsBeforeEdits);
+    // Explicit refresh bypasses the unchanged configuration check.
+    await writeFile(secondPath,'Other instructions');
+    assert.deepEqual((await install()).structuredContent,{registered:4,written:1,warnings:[]});
+    assert.ok(await description(secondPath,'Recovered edit'));
+    // The usage flush must leave the file alone. Startup restores the section.
+    await writeFile(secondPath,'Other instructions');
     await eventually(async()=>JSON.parse(await readFile(join(dir,'usage.json'),'utf8')).echo,70000);
     await delay(500);
     assert.equal(await readFile(secondPath,'utf8'),'Other instructions');
@@ -532,7 +568,7 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     const added = await a.call('add_integration', { server:'echo', config }, startupRequestMs);
     assert.equal(added.isError, false, JSON.stringify(added));
     assert.equal(added.structuredContent.liveTools, 1);
-    await eventually(()=>hasDescription('Legacy echo'));
+    await eventually(()=>hasDescription('Legacy echo'),12000);
     if (process.platform === 'win32') assert.ok(existsSync(join(dir,'bin','chub.exe')));
     await assertBackup();
     const single = await a.call('get_tools', { tools: ['echo.echo'] });
@@ -630,11 +666,11 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     assert.equal(saved.instructions, 'Use echo once.');
     assert.equal(saved.env.KEEP_ME,'changed');
     assert.equal(saved.description,'Edited echo');
-    await eventually(()=>hasDescription('Edited echo'));
+    await eventually(()=>hasDescription('Edited echo'),12000);
     await assertBackup();
     const removed = await b.call('delete_integration', { server: 'echo' });
     assert.equal(removed.structuredContent.status, 'removed', JSON.stringify(removed));
-    await eventually(async()=>!(await hasDescription('Edited echo')));
+    await eventually(async()=>!(await hasDescription('Edited echo')),12000);
     await assertBackup();
     if (process.platform==='win32') await checkNetworkRegistration(b,dir);
   } finally {
