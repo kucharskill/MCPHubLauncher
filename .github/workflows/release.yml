@@ -43,7 +43,7 @@ jobs:
           @{updatePath=(Join-Path $release.FullName 'mcphub-launcher.exe')} | ConvertTo-Json | Set-Content (Join-Path $installed 'mcphub-launcher.json') -Encoding utf8NoBOM
           $env:HUB_TEST_LIVE = '1'
           Set-Location $installed
-          node --test --test-concurrency=1 "$project/tests/http.test.mjs"
+          node "$project/tests/run.mjs"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publish executable
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -5,16 +5,15 @@ import { randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFile, mkdir, readFile, readdir, rename, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { catalogResponse, info, legacy, modern, respond } from './local server.mjs';
 
 const binary = resolve(process.env.HUB_BINARY ?? 'target/release/mcphub-launcher.exe');
 assert.ok(existsSync(binary), `Build the test executable first: ${binary}`);
-const modern = '2026-07-28';
-const legacy = '2025-11-25';
-const info = { name: 'test-client', version: '1.0.0' };
 const starterTools = [
   'get_tools',
   'call',
@@ -108,15 +107,6 @@ function client(dir, port, overrides = {}, base = { ...env, MCPHUB_STDIO_LOG: 's
 
 function listen(server) {
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
-}
-
-function catalogResponse(name) {
-  const tools = [name, 'other'].map(name => ({
-    name, title: 'Test tool', description: 'Fixture description',
-    inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
-    annotations: { readOnlyHint: true },
-  }));
-  return { resultType: 'complete', tools, ttlMs: 0, cacheScope: 'private' };
 }
 
 test('local discovery, background refresh and bounded catalog retries', async () => {
@@ -552,12 +542,16 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     await readFile(join(dir, 'backup', 'mcp_settings.json')),
     await readFile(join(dir, 'mcp_settings.json'))
   );
-  const isolated = {...env,...limits,MCPHUB_STDIO_LOG:'summary'};
+  // Use an installed CLI Hub with its runtimes. Without one, the launcher downloads both.
+  const chubDir = process.platform === 'win32' && (process.env.PATH ?? '').split(';')
+    .find(path => isAbsolute(path) && existsSync(join(path,'chub.exe')));
+  const temp = chubDir ? tmpdir() : dir;
+  const isolated = {...env,...limits,MCPHUB_STDIO_LOG:'off'};
   if (process.platform === 'win32') {
     for (const key of Object.keys(isolated)) if (key.toLowerCase() === 'path') delete isolated[key];
-    isolated.PATH = join(process.env.SystemRoot, 'System32');
+    isolated.PATH = [chubDir, join(process.env.SystemRoot, 'System32')].filter(Boolean).join(';');
   }
-  const http = httpClient(dir,preferred,preferred,isolated,installed);
+  const http = httpClient(dir,preferred,preferred,isolated,installed,temp);
   const a=client(dir,preferred,{},env,http);
   const b=client(dir,preferred,{},env,http);
   let pid;
@@ -575,7 +569,7 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     assert.equal(added.isError, false, JSON.stringify(added));
     assert.equal(added.structuredContent.liveTools, 1);
     await eventually(()=>hasDescription('Legacy echo'),12000);
-    if (process.platform === 'win32') assert.ok(existsSync(join(dir,'bin','chub.exe')));
+    if (process.platform === 'win32') assert.equal(existsSync(join(dir,'bin','chub.exe')),!chubDir);
     await assertBackup();
     const single = await a.call('get_tools', { tools: ['echo.echo'] });
     assert.match(single.content[0].text, /^Instructions \(echo\): Use echo once\.\nTools \(1\): echo\.echo\./);
@@ -646,7 +640,7 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
       const restarted = mode==='mcp'
         ? (await b.call('reload_integration',{all:true},startupRequestMs)).structuredContent
         : JSON.parse(execFileSync(installed,['--profile-dir',dir,'--port',String(preferred),'--restart-hub'],{
-          env:{...isolated,TEMP:dir,TMP:dir,TMPDIR:dir},encoding:'utf8',windowsHide:true,timeout:startupRequestMs
+          env:{...isolated,TEMP:temp,TMP:temp,TMPDIR:temp},encoding:'utf8',windowsHide:true,timeout:startupRequestMs
         }));
       port = JSON.parse(await readFile(join(dir,'hub-port.json'),'utf8'));
       pid = hubPid(port);
@@ -696,9 +690,9 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     }
   }
 });
-function httpClient(dir, port, preferred = 31322, environment = {...env,MCPHUB_STDIO_LOG:'off'}, executable = binary) {
+function httpClient(dir, port, preferred = 31322, environment = {...env,MCPHUB_STDIO_LOG:'off'}, executable = binary, temp = dir) {
   const child = spawn(executable, ['--headless', '--port', String(port), '--profile-dir', dir, '--http-port', String(preferred)], {
-    env: { ...environment, TEMP: dir, TMP: dir, TMPDIR: dir },
+    env: { ...environment, TEMP: temp, TMP: temp, TMPDIR: temp },
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   let log = '', output = '';
@@ -907,16 +901,6 @@ test('default singleton HTTP, live logs and preferred port', async () => {
 });
 // Test both the native configuration round trip and a one-shot command.
 async function checkNetworkRegistration(client,dir) {
-  const respond=async (req,res)=>{
-    if(req.method!=='POST') return res.writeHead(405).end();
-    const chunks=[];
-    for await(const chunk of req) chunks.push(chunk);
-    const {id,method}=JSON.parse(Buffer.concat(chunks).toString());
-    if(id===undefined) return res.writeHead(202).end();
-    const result=method==='tools/list'?catalogResponse('probe'):
-      {resultType:'complete',protocolVersion:legacy,supportedVersions:[modern],capabilities:{tools:{}},serverInfo:info,ttlMs:0,cacheScope:'private'};
-    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id,result}));
-  };
   const endpoint=createServer(respond);
   const port=await listen(endpoint);
   try{
@@ -942,17 +926,10 @@ async function checkNetworkRegistration(client,dir) {
     await invoke('delete_integration');
 
     // The second endpoint must be started by the launcher, including on reload.
-    const script=join(dir,'local server.cjs');
+    const script=fileURLToPath(new URL('./local server.mjs',import.meta.url));
     const socket=createServer();
     const localPort=await listen(socket);
     await new Promise(resolve=>socket.close(resolve));
-    await writeFile(script,[
-      'const modern='+JSON.stringify(modern)+',legacy='+JSON.stringify(legacy)+',info='+JSON.stringify(info)+';',
-      catalogResponse.toString(),
-      "const server=require('node:http').createServer("+respond.toString()+");",
-      "setTimeout(()=>server.listen(Number(process.env.PORT),'127.0.0.1'),300);",
-      "setTimeout(()=>process.exit(),90000).unref();",
-    ].join('\n'));
     const managed={command:'bun',args:[script],env:{PORT:String(localPort)}};
     const saved=await invoke('add_integration',{config:{...config,url:'http://127.0.0.1:'+localPort+'/mcp',startup:managed}});
     assert.equal(saved.liveTools,2);

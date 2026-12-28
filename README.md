@@ -124,7 +124,7 @@ By default, each launcher writes JSONL summaries and full traces under `%TEMP%\m
 
 ```powershell
 cargo build --release --locked
-node --test tests/http.test.mjs
+node tests/run.mjs
 ```
 
 Set `HUB_TEST_LIVE=1` to also test the real MCPHub npm package and a fixture stdio backend. GitHub Actions publishes the tested Windows EXE as a release asset after a successful push to `main`.
