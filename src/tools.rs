@@ -1,11 +1,16 @@
-use crate::{catalog, hub::Hub};
+use crate::{
+    catalog,
+    hub::Hub,
+    listing::{self, line},
+    reply::{Reply, render},
+};
 use reqwest::Method;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
-        ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
-        Tool, ToolAnnotations,
+        CallToolRequestParams, CallToolResponse, ContentBlock, JsonObject, ListToolsResult,
+        PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig, Tool,
+        ToolAnnotations,
     },
     service::RequestContext,
 };
@@ -30,10 +35,11 @@ struct Target {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Query {
-    Prefix(Prefixes),
-    Tools(Vec<String>),
+#[serde(deny_unknown_fields)]
+struct Lookup {
+    prefix: Option<Prefixes>,
+    tools: Option<Vec<String>>,
+    query: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -107,19 +113,6 @@ fn numbered(lines: Vec<String>) -> String {
         .join("\n")
 }
 
-fn summary(name: &str, description: &str) -> String {
-    let desc = description.split_whitespace().collect::<Vec<_>>().join(" ");
-    if desc.is_empty() {
-        format!("`{name}`")
-    } else {
-        format!("`{name}`: {desc}")
-    }
-}
-
-fn text(message: String) -> CallToolResponse {
-    CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::text(message)]))
-}
-
 enum Inventory {
     Server,
     Discovery,
@@ -175,14 +168,12 @@ impl Gateway {
                     );
                 }
             }
-            description.push_str("get_tools({}) lists all integrations and descriptions.\n\nUse known prefixes directly. Multiple prefixes and tools are supported as arrays. Request schemas only for selected tools before calling them.");
+            description.push_str("get_tools({}) lists all integrations and descriptions.\n\nUse known prefixes directly. Multiple prefixes and tools are supported as arrays. Long lists are shortened. Add query to prefix to search them. Request schemas only for selected tools before calling them.");
             return description;
         }
         let lines = servers
             .into_iter()
-            .map(|(name, config)| {
-                summary(&name, config["description"].as_str().unwrap_or_default())
-            })
+            .map(|(name, config)| line(&name, config["description"].as_str().unwrap_or_default()))
             .collect();
         format!(
             "Available integration prefixes ({count})\n{}",
@@ -208,7 +199,8 @@ impl Gateway {
             description,
             json!({
                 "prefix":{"anyOf":[server,names]},
-                "tools":names
+                "tools":names,
+                "query":{"type":"string","minLength":1,"description":"Words to find in tool names and descriptions. Requires prefix."}
             }),
             &[],
         )
@@ -236,15 +228,15 @@ impl Gateway {
         ]
     }
 
-    async fn discover(
-        &self,
-        query: Query,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, String> {
-        let (prefixes, requested) = match query {
-            Query::Prefix(Prefixes::One(p)) => (vec![p], vec![]),
-            Query::Prefix(Prefixes::Many(ps)) => (ps, vec![]),
-            Query::Tools(names) => {
+    async fn discover(&self, lookup: Lookup) -> Result<Reply, String> {
+        if lookup.query.is_some() && lookup.prefix.is_none() {
+            return Err("Provide prefix with query".into());
+        }
+        let query = lookup.query.as_deref().map(listing::words).transpose()?;
+        let (prefixes, requested) = match (lookup.prefix, lookup.tools) {
+            (Some(Prefixes::One(p)), None) => (vec![p], vec![]),
+            (Some(Prefixes::Many(ps)), None) => (ps, vec![]),
+            (None, Some(names)) => {
                 let mut ps = Vec::new();
                 for name in &names {
                     let (prefix, _) = split_name(name)?;
@@ -254,6 +246,7 @@ impl Gateway {
                 }
                 (ps, names)
             }
+            _ => return Err("Provide either prefix or tools".into()),
         };
         if prefixes.is_empty() {
             return Err("Provide at least one prefix or tool name".into());
@@ -318,22 +311,37 @@ impl Gateway {
             }
         }
         if requested.is_empty() {
-            let entries = prefixes.iter().flat_map(|p| &catalogs[p]);
-            let hint = entries.clone().next().map_or_else(String::new, |first| {
-                let example = json!({"tools": [first.name]});
+            let groups: Vec<_> = prefixes
+                .iter()
+                .map(|p| listing::Group {
+                    prefix: p,
+                    tools: catalogs[p]
+                        .iter()
+                        .map(|t| {
+                            (
+                                t.name.as_ref(),
+                                t.description.as_deref().unwrap_or_default(),
+                            )
+                        })
+                        .collect(),
+                })
+                .collect();
+            if let Some(query) = query {
+                return Ok(Reply::Text(guidance + &listing::search(&groups, &query)));
+            }
+            let mut names = groups.iter().flat_map(|g| &g.tools).map(|t| t.0);
+            let hint = names.next().map_or_else(String::new, |first| {
+                let example = json!({"tools": [first]});
                 format!("Input schemas omitted. Before first use, request selected schemas via get_tools({example}).\n")
             });
-            let lines: Vec<_> = entries
-                .map(|t| summary(&t.name, t.description.as_deref().unwrap_or_default()))
-                .collect();
-            return Ok(text(format!(
-                "{guidance}Tools ({}, {})\n{hint}{}",
-                lines.len(),
+            let (note, list) = listing::overview(&groups);
+            return Ok(Reply::Text(format!(
+                "{guidance}Tools ({}, {})\n{note}{hint}{list}",
+                groups.iter().map(|g| g.tools.len()).sum::<usize>(),
                 source
                     .as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| source.to_string()),
-                numbered(lines)
             )));
         }
         let mut tools = Vec::new();
@@ -346,29 +354,20 @@ impl Gateway {
             tools.push(t);
         }
         let mut catalog = json!({"callWith":"call","catalogSource":source,"tools":tools});
-        let result = if Self::modern(context) {
-            let names = tools.iter().map(|t| t.name.as_ref()).collect::<Vec<&str>>();
-            let summary = format!(
-                "{guidance}Tools ({}): {}. Read response.structuredContent.tools for descriptions and inputSchema. Pass entry.name as tool in call.",
-                names.len(),
-                names.join(", ")
-            );
-            let mut result = CallToolResult::success(vec![ContentBlock::text(summary)]);
-            result.structured_content = Some(catalog);
-            result
-        } else {
-            if !instructions.is_empty() {
-                catalog["instructions"] = Value::Object(instructions);
-            }
-            CallToolResult::structured(catalog)
-        };
-        Ok(CallToolResponse::Complete(result))
+        if !instructions.is_empty() {
+            catalog["instructions"] = Value::Object(instructions);
+        }
+        let names = tools.iter().map(|t| t.name.as_ref()).collect::<Vec<&str>>();
+        let summary = format!(
+            "{guidance}Tools ({}): {}. Read response.structuredContent.tools for descriptions and inputSchema. Pass entry.name as tool in call.",
+            names.len(),
+            names.join(", ")
+        );
+        Ok(Reply::data(summary, catalog))
     }
-    async fn dispatch(
-        &self,
-        params: CallToolRequestParams,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, String> {
+
+    /// Handles the launcher's own tools. `forward` handles integration tools.
+    async fn dispatch(&self, params: CallToolRequestParams) -> Result<Reply, String> {
         // Keep profile mutations and their process changes in the same order.
         let _admin = match params.name.as_ref() {
             "add_integration" | "edit_integration" | "delete_integration"
@@ -379,84 +378,19 @@ impl Gateway {
             "agent_install" => {
                 let args: crate::agents::Install = parse(params.arguments)?;
                 let report = crate::agents::install(&self.hub, args.path).await?;
-                Ok(CallToolResponse::Complete(CallToolResult::structured(
+                Ok(Reply::data(
+                    "Agent file registered. Read response.structuredContent for the refresh report.",
                     report,
-                )))
+                ))
             }
             "logs" => crate::diagnostics::read(parse(params.arguments)?)
                 .await
-                .map(text),
+                .map(Reply::Text),
             "get_tools" => {
                 if params.arguments.as_ref().is_none_or(JsonObject::is_empty) {
-                    return Ok(text(self.inventory(Inventory::Directory)));
+                    return Ok(Reply::Text(self.inventory(Inventory::Directory)));
                 }
-                self.discover(parse(params.arguments)?, context).await
-            }
-            "call" => {
-                let invocation: Invocation = parse(params.arguments)?;
-                let (server, name) = split_name(&invocation.tool)?;
-                let (key, server_count) = self
-                    .hub
-                    .profile
-                    .catalog_context(server)
-                    .map_err(|e| e.to_string())?;
-                self.hub.ready().await?;
-                if self.hub.jobs.recover(server).await? {
-                    catalog::reload(&self.hub, self.session, server).await?;
-                }
-                let client = timeout(
-                    catalog::HTTP_TIMEOUT,
-                    catalog::connect(&self.hub, self.session, server),
-                )
-                .await
-                .map_err(|_| "Timed out connecting to the selected MCP endpoint".to_owned())??;
-                let mut request = CallToolRequestParams::new(name.to_owned())
-                    .with_arguments(invocation.arguments);
-                request.input_responses = params.input_responses;
-                request.request_state = params.request_state;
-                let mut response = timeout(reply_timeout(), client.peer().call_tool_once(request))
-                    .await
-                    .map_err(|_| {
-                        "Backend tool response timed out. The outcome is unknown.".to_owned()
-                    })?
-                    .map_err(|_| {
-                        "MCPHub did not return a tool result. The outcome is unknown.".to_owned()
-                    })?;
-                if let CallToolResponse::Complete(result) = &mut response
-                    && result.is_error == Some(true)
-                    && result
-                        .content
-                        .iter()
-                        .filter_map(|block| block.as_text())
-                        .any(|block| {
-                            let message = block.text.to_ascii_lowercase();
-                            [
-                                "invalid arguments",
-                                "invalid params",
-                                "missing required argument",
-                                "input validation error",
-                            ]
-                            .iter()
-                            .any(|marker| message.contains(marker))
-                        })
-                    && let Some(tool) = catalog::snapshot(&self.hub, &key)
-                        .and_then(|tools| tools.into_iter().find(|t| t.name == name))
-                {
-                    result.content.push(ContentBlock::text(format!(
-                        "Last known inputSchema for {}: {}",
-                        invocation.tool,
-                        json!(tool.input_schema)
-                    )));
-                }
-                if matches!(&response,CallToolResponse::Complete(r) if r.is_error != Some(true)) {
-                    let count = self.hub.usage.tool_count(&key, || {
-                        catalog::snapshot(&self.hub, &key)
-                            .map(|v| v.len())
-                            .unwrap_or_default()
-                    });
-                    self.hub.usage.record(server, name, server_count, count);
-                }
-                Ok(response)
+                self.discover(parse(params.arguments)?).await
             }
             "get_integration" => {
                 let target: Target = parse(params.arguments)?;
@@ -473,9 +407,10 @@ impl Gateway {
                     .await?;
                 let data = reply["data"].as_object_mut().ok_or("Missing server data")?;
                 data.retain(|key, _| matches!(key.as_str(), "name" | "status" | "config"));
-                Ok(CallToolResponse::Complete(CallToolResult::structured(
+                Ok(Reply::data(
+                    format!("{server}: read response.structuredContent for config and status."),
                     reply["data"].take(),
-                )))
+                ))
             }
             "add_integration" | "edit_integration" => {
                 let input: Registration = parse(params.arguments)?;
@@ -511,10 +446,11 @@ impl Gateway {
                     return Err("Provide server or all=true, never both".into());
                 }
                 if args.get("all") == Some(&Value::Bool(true)) {
-                    return Ok(CallToolResponse::Complete(CallToolResult::structured({
-                        self.hub.jobs.all(&self.hub.profile).await?;
-                        self.hub.restart().await?
-                    })));
+                    self.hub.jobs.all(&self.hub.profile).await?;
+                    return Ok(Reply::data(
+                        "MCPHub restarted. Read response.structuredContent for the report.",
+                        self.hub.restart().await?,
+                    ));
                 }
                 let target: Target = parse(Some(args))?;
                 let server = server_name(&target.server)?;
@@ -543,19 +479,85 @@ impl Gateway {
                     .await?;
                 self.hub.profile.backup().await;
                 self.hub.jobs.apply(server, &Value::Null, false).await?;
-                Ok(CallToolResponse::Complete(CallToolResult::structured(
+                Ok(Reply::data(
+                    format!(
+                        "{server} removed. Read response.structuredContent.directory for the remaining integrations."
+                    ),
                     json!({"server":server,"status":"removed","directory":self.inventory(Inventory::Directory)}),
-                )))
+                ))
             }
             _ => Err("Unknown or unavailable MCPHubLauncher tool".into()),
         }
     }
 
-    async fn registration_result(
-        &self,
-        server: &str,
-        status: &str,
-    ) -> Result<CallToolResponse, String> {
+    /// Runs an integration tool and returns its result unchanged. The only addition
+    /// is the input schema after an argument error.
+    async fn forward(&self, params: CallToolRequestParams) -> Result<CallToolResponse, String> {
+        let invocation: Invocation = parse(params.arguments)?;
+        let (server, name) = split_name(&invocation.tool)?;
+        let (key, server_count) = self
+            .hub
+            .profile
+            .catalog_context(server)
+            .map_err(|e| e.to_string())?;
+        self.hub.ready().await?;
+        if self.hub.jobs.recover(server).await? {
+            catalog::reload(&self.hub, self.session, server).await?;
+        }
+        let client = timeout(
+            catalog::HTTP_TIMEOUT,
+            catalog::connect(&self.hub, self.session, server),
+        )
+        .await
+        .map_err(|_| "Timed out connecting to the selected MCP endpoint".to_owned())??;
+        let mut request =
+            CallToolRequestParams::new(name.to_owned()).with_arguments(invocation.arguments);
+        request.input_responses = params.input_responses;
+        request.request_state = params.request_state;
+        let mut response = timeout(reply_timeout(), client.peer().call_tool_once(request))
+            .await
+            .map_err(|_| "Backend tool response timed out. The outcome is unknown.".to_owned())?
+            .map_err(|_| {
+                "MCPHub did not return a tool result. The outcome is unknown.".to_owned()
+            })?;
+        if let CallToolResponse::Complete(result) = &mut response
+            && result.is_error == Some(true)
+            && result
+                .content
+                .iter()
+                .filter_map(|block| block.as_text())
+                .any(|block| {
+                    let message = block.text.to_ascii_lowercase();
+                    [
+                        "invalid arguments",
+                        "invalid params",
+                        "missing required argument",
+                        "input validation error",
+                    ]
+                    .iter()
+                    .any(|marker| message.contains(marker))
+                })
+            && let Some(tool) = catalog::snapshot(&self.hub, &key)
+                .and_then(|tools| tools.into_iter().find(|t| t.name == name))
+        {
+            result.content.push(ContentBlock::text(format!(
+                "Last known inputSchema for {}: {}",
+                invocation.tool,
+                json!(tool.input_schema)
+            )));
+        }
+        if matches!(&response,CallToolResponse::Complete(r) if r.is_error != Some(true)) {
+            let count = self.hub.usage.tool_count(&key, || {
+                catalog::snapshot(&self.hub, &key)
+                    .map(|v| v.len())
+                    .unwrap_or_default()
+            });
+            self.hub.usage.record(server, name, server_count, count);
+        }
+        Ok(response)
+    }
+
+    async fn registration_result(&self, server: &str, status: &str) -> Result<Reply, String> {
         let config = self
             .hub
             .profile
@@ -569,9 +571,10 @@ impl Gateway {
             .await
             .map_err(|e| format!("{server} was {status}, startup failed: {e}"))?;
         if config.is_none() {
-            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+            return Ok(Reply::data(
+                format!("{server} {status}. The integration is disabled."),
                 json!({"server":server,"status":status,"enabled":false}),
-            )));
+            ));
         }
         // Creation returns before MCPHub publishes the runtime entry. Let live
         // verification handle the initial connection and any startup retry.
@@ -583,17 +586,15 @@ impl Gateway {
         self.change_result(server, status, tools.len())
     }
 
-    fn change_result(
-        &self,
-        server: &str,
-        status: &str,
-        count: usize,
-    ) -> Result<CallToolResponse, String> {
-        Ok(CallToolResponse::Complete(CallToolResult::structured(
+    fn change_result(&self, server: &str, status: &str, count: usize) -> Result<Reply, String> {
+        Ok(Reply::data(
+            format!(
+                "{server} {status}. Live tools: {count}. Read response.structuredContent.directory for all integrations."
+            ),
             json!({
                 "server":server,"status":status,"liveTools":count,"directory":self.inventory(Inventory::Directory)
             }),
-        )))
+        ))
     }
 }
 
@@ -617,12 +618,21 @@ impl ServerHandler for Gateway {
         params: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let result = tokio::select! {
-            result = self.dispatch(params, &context) => result,
-            _ = context.ct.cancelled() => Err("Request cancelled by the client".into()),
+        let modern = Self::modern(&context);
+        let run = async {
+            if params.name == "call" {
+                return self
+                    .forward(params)
+                    .await
+                    .unwrap_or_else(|error| render(Err(error), modern));
+            }
+            render(self.dispatch(params).await, modern)
         };
-        Ok(result.unwrap_or_else(|error| {
-            CallToolResponse::Complete(CallToolResult::error(vec![ContentBlock::text(error)]))
-        }))
+        Ok(tokio::select! {
+            response = run => response,
+            _ = context.ct.cancelled() => {
+                render(Err("Request cancelled by the client".into()), modern)
+            }
+        })
     }
 }

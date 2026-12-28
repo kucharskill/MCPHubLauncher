@@ -236,8 +236,9 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.doesNotMatch(trace,/never-log-fixture/);
     assert.match(trace,/FIXTURE_TOKEN/);
     assert.equal((await c.call('logs',{limit:101})).isError,true);
-    assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['prefix','tools']);
+    assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['prefix','query','tools']);
     for (const args of [
+      {query:'echo'}, {tools:['echo.first'],query:'echo'}, {prefix:'echo',query:''}, {prefix:'echo',query:'-'},
       {prefix:'echo',withArguments:true}, {tool:'echo.first'}, {prefix:[]}, {tools:[]},
       {prefix:'echo',tools:['echo.first']}, {tools:['echo.first','broken']}, {tools:'echo.first'},
       {prefix:['echo','disabled']},
@@ -261,16 +262,20 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     await writeFile(settings, JSON.stringify(cfg));
     const hints = await c.call('get_tools', {prefix:'echo'});
     assert.match(hints.content[0].text, /^Instructions \(echo\): Use echo once\.\nTools/);
+    const matches = await c.call('get_tools', {prefix:'echo',query:'first fixtures'});
+    assert.match(matches.content[0].text, /^Instructions \(echo\): Use echo once\.\nBest matches \(2 of 2\) for "first fixture"\n.*get_tools\(\{"tools":\["echo\.first"\]\}\)\.\n`echo\.first`: Fixture description\n`echo\.other`/);
     const guided = await c.call('get_tools', {tools:['echo.first','echo.other']});
     assert.equal(guided.content[0].text.split('Use echo once.').length,2);
     assert.deepEqual(guided.structuredContent.tools, original.structuredContent.tools);
+    assert.deepEqual(guided.structuredContent.instructions, {echo:'Use echo once.'});
+    assert.equal(original.structuredContent.instructions, undefined);
     assert.deepEqual(await c.call('get_tools'), directory);
     // The local profile reuses a catalog even with upstream ttlMs: 0.
     assert.equal(guided.structuredContent.catalogSource, 'cache');
     assert.equal(listRequests, 1);
     const cacheEvents = async () => (await readFile(join(page.folder,page.events[0].file),'utf8'))
       .trim().split('\n').map(line=>JSON.parse(line)).filter(e=>e.event.startsWith('cache.'));
-    assert.deepEqual((await cacheEvents()).map(e=>e.event), ['cache.miss','cache.hit','cache.hit']);
+    assert.deepEqual((await cacheEvents()).map(e=>e.event), ['cache.miss','cache.hit','cache.hit','cache.hit']);
     assert.ok((await cacheEvents()).every(e=>e.ttlMs===600000));
     if(process.platform==='win32'){
       const refused=await c.call('reload_integration',{all:true});
@@ -315,6 +320,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     const forwarded = await replacement.call('call', { tool: 'echo.second', arguments: { text: 'live' } });
     assert.equal(forwarded.isError ?? false, false, JSON.stringify(forwarded));
     assert.deepEqual(forwarded.structuredContent, { echo: 'live' });
+    assert.deepEqual(forwarded.content, [{ type: 'text', text: 'live' }]);
     assert.equal(backendCalls, 1);
 
     // Empty catalogs need a status check. A failed lookup must not trigger tools/call.

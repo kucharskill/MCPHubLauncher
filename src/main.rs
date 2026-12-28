@@ -13,7 +13,9 @@ mod http;
 mod hub;
 #[cfg(windows)]
 mod install_cleanup;
+mod listing;
 mod profile;
+mod reply;
 mod settings;
 mod startup;
 mod tools;

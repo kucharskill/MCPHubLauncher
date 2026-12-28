@@ -58,6 +58,7 @@ To override these defaults, set values from 1 to 2,147,483,647 in whole millisec
 
 - `get_tools({})` lists enabled integration prefixes and descriptions from the local profile.
 - `get_tools({"prefix":"echo"})` lists tool names and descriptions. Use `get_tools({"prefix":["echo","notes"]})` for several integrations.
+- `get_tools({"prefix":"echo","query":"repeat text"})` finds the right tool when an integration has many. Describe the task in a few words to get up to 15 best matches. Without `query`, long lists show every tool name with shorter descriptions.
 - `get_tools({"tools":["echo.repeat","notes.search"]})` returns the selected definitions with input schemas in request order. Use a one-element array for a single tool.
 - `call({"tool":"echo.repeat","arguments":{"text":"hello"}})` runs the selected tool. Replace `echo.repeat` with a name returned by `get_tools`. For recognized argument errors, the launcher includes the cached input schema if available.
 - `add_integration`, `get_integration` and `edit_integration` use the MCPHub server API.
