@@ -72,6 +72,14 @@ Register a trusted server with `add_integration({"server":"echo","config":{"type
 
 The startup summary and integration lists rank frequently used integrations first. Each integration ranks its own tools independently. Only successful backend calls earn points. Scores shrink proportionally at a size-dependent threshold and are saved to `usage.json` every minute when changed and on normal exit. A missing or invalid usage file starts with empty rankings. Explicit tool selections keep the order you request.
 
+## Keep agent instructions up to date
+
+Choose an existing UTF-8 Markdown file and call `agent_install({"path":"C:/Work/AGENTS.md"})` with its absolute local path. This authorizes the launcher to maintain one section in that file. A first installation normally returns `{"registered":1,"written":1,"warnings":[]}`. Repeat for other files. Only register files that may contain your integration names and descriptions.
+
+The launcher lists enabled integrations in the same usage order as `get_tools({})`. Examples use the top integration and its highest-ranked cached tool. Replace placeholder argument values using the input schema. If the catalog is missing, the launcher gives general instructions without starting the integration.
+
+The launcher checks the section on startup, after registration changes and every minute to pick up ranking and catalog changes. It writes only when the text changes. Keep your own instructions outside `<!-- MCPHUB_START -->` and `<!-- MCPHUB_END -->`. Ambiguous markers prevent an update. Missing files stay registered and are skipped until they return. To stop updates, remove the path from `agentFiles` in the profile's `agents.json` before deleting the section.
+
 ## Start a local HTTP server on Windows
 
 For a trusted `streamable-http` or `sse` integration, add an optional `startup` object to its configuration. For example, if your Node script serves MCP at the URL below, use this configuration with `add_integration` or `edit_integration`.

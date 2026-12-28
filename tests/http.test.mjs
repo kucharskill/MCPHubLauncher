@@ -23,6 +23,7 @@ const starterTools = [
   'edit_integration',
   'reload_integration',
   'delete_integration',
+  'agent_install',
   'logs',
 ];
 const testRoot = resolve(process.env.HUB_TEST_ROOT ?? '.tmp/test');
@@ -408,6 +409,30 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     const help = (await replacement.request('tools/list')).tools[0].description;
     assert.match(help, /^Available integrations \(2\): echo, catalog_only\./);
     assert.ok(help.includes('get_tools({"prefix":"echo"}) lists tools and descriptions.\nget_tools({"tools":["echo.second"]}) returns input schemas.\nget_tools({}) lists all integrations and descriptions.'));
+    const path = join(dir, 'AGENTS.md');
+    const install = () => replacement.call('agent_install', {path});
+    assert.equal((await install()).isError, true);
+    assert.equal(existsSync(path), false);
+    const originalText = '\ufeffLocal rules\r\n<!-- CLIHUB_END -->\r\n';
+    await writeFile(path, originalText);
+    assert.deepEqual((await install()).structuredContent, {written:1,registered:1,warnings:[]});
+    const instructions = await readFile(path, 'utf8');
+    assert.ok(instructions.startsWith(originalText + '<!-- MCPHUB_START -->\r\n'));
+    assert.ok(instructions.includes('get_tools({"prefix":"echo"})'));
+    assert.ok(instructions.includes('get_tools({"tools":["echo.second"]})'));
+    assert.ok(instructions.includes('call({"tool":"echo.second","arguments":{"text":"YOUR_text"}})'));
+    assert.ok(instructions.includes('- `echo` - Echo fixture\r\n- `catalog_only`'));
+    assert.doesNotMatch(instructions,/KEEP_ME|Hidden fixture|Avoid duplicate reports/);
+    assert.equal((await install()).structuredContent.written,0);
+    const secondPath = join(dir,'SECOND.md');
+    await writeFile(secondPath,'<!-- MCPHUB_START -->');
+    const secondInstall = () => replacement.call('agent_install',{path:secondPath});
+    assert.equal((await secondInstall()).isError,true);
+    assert.equal(await readFile(secondPath,'utf8'),'<!-- MCPHUB_START -->');
+    await writeFile(secondPath,'Other instructions');
+    assert.equal((await secondInstall()).structuredContent.registered,2);
+    assert.deepEqual(JSON.parse(await readFile(join(dir,'agents.json'),'utf8')).agentFiles,[path,secondPath]);
+    assert.equal(backendCalls,3);
     assert.equal(listRequests, 0);
     const current = JSON.parse(await readFile(settings, 'utf8'));
     current.mcpServers.echo.env = { MODE: 'changed' };
@@ -426,6 +451,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     const disabled = client(dir, port, { MCPHUB_STDIO_LOG: 'off' });
     try {
       await disabled.open();
+      await eventually(async()=> (await readFile(secondPath,'utf8')).includes('get_tools({"prefix":"echo"})'));
       assert.match((await disabled.request('server/discover')).instructions, /echo, catalog_only\./);
       assert.match((await disabled.call("get_tools")).content[0].text,/echo[\s\S]*catalog_only/);
       const status = JSON.parse((await disabled.call('logs')).content[0].text);
@@ -493,9 +519,14 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     assert.deepEqual((await a.request('tools/list')).tools.map(tool => tool.name), starterTools);
     assert.deepEqual((await b.request('tools/list')).tools.map(tool => tool.name), starterTools);
     const config = { type:'stdio', enabled:true, startOnDemand:true, description:'Legacy echo', instructions:'Use echo once.', env:{KEEP_ME:'original'}, command:process.execPath, args:[fileURLToPath(new URL('./fixture.mjs', import.meta.url))] };
+    const agentPath=join(dir,'agent.md');
+    await writeFile(agentPath,'Local rules');
+    assert.equal((await a.call('agent_install',{path:agentPath})).structuredContent.registered,1);
+    const hasDescription=async text=>(await readFile(agentPath,'utf8')).includes(text);
     const added = await a.call('add_integration', { server:'echo', config }, startupRequestMs);
     assert.equal(added.isError, false, JSON.stringify(added));
     assert.equal(added.structuredContent.liveTools, 1);
+    await eventually(()=>hasDescription('Legacy echo'));
     if (process.platform === 'win32') assert.ok(existsSync(join(dir,'bin','chub.exe')));
     await assertBackup();
     const single = await a.call('get_tools', { tools: ['echo.echo'] });
@@ -593,9 +624,11 @@ test('one real MCPHub survives the first client and administers a legacy stdio b
     assert.equal(saved.instructions, 'Use echo once.');
     assert.equal(saved.env.KEEP_ME,'changed');
     assert.equal(saved.description,'Edited echo');
+    await eventually(()=>hasDescription('Edited echo'));
     await assertBackup();
     const removed = await b.call('delete_integration', { server: 'echo' });
     assert.equal(removed.structuredContent.status, 'removed', JSON.stringify(removed));
+    await eventually(async()=>!(await hasDescription('Edited echo')));
     await assertBackup();
     if (process.platform==='win32') await checkNetworkRegistration(b,dir);
   } finally {

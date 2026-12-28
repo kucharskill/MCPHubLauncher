@@ -230,6 +230,8 @@ impl Gateway {
             tool("delete_integration", "Remove a registered integration from this hub profile.",
                 json!({"server":server}), &["server"])
                 .with_annotations(ToolAnnotations::new().destructive(true)),
+            tool("agent_install","Register an existing UTF-8 Markdown instructions file by absolute path and maintain its MCP Hub section. Only use with explicit permission.",json!({"path":{"type":"string","minLength":1}}),&["path"])
+                .with_annotations(ToolAnnotations::new().destructive(true)),
             tool("logs","Recent launcher events across this profile, newest first. For the last day use hours=24. Pass nextBefore as before for older events.",json!({"prefix":{"type":"string","description":"Exact integration prefix"},"tool":{"type":"string","description":"Exact prefix.name"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":10},"hours":{"type":"integer","minimum":1,"maximum":24},"before":{"type":"string"}}),&[]).with_annotations(ToolAnnotations::new().read_only(true)),
         ]
     }
@@ -370,10 +372,17 @@ impl Gateway {
         // Keep profile mutations and their process changes in the same order.
         let _admin = match params.name.as_ref() {
             "add_integration" | "edit_integration" | "delete_integration"
-            | "reload_integration" => Some(self.hub.admin.lock().await),
+            | "reload_integration" | "agent_install" => Some(self.hub.admin.lock().await),
             _ => None,
         };
         match params.name.as_ref() {
+            "agent_install" => {
+                let args: crate::agents::Install = parse(params.arguments)?;
+                let report = crate::agents::install(&self.hub, args.path).await?;
+                Ok(CallToolResponse::Complete(CallToolResult::structured(
+                    report,
+                )))
+            }
             "logs" => crate::diagnostics::read(parse(params.arguments)?)
                 .await
                 .map(text),
@@ -494,6 +503,7 @@ impl Gateway {
                     .await?;
                 let result = self.registration_result(server, status).await;
                 self.hub.profile.backup().await;
+                crate::agents::update(&self.hub);
                 result
             }
             "reload_integration" => {
@@ -533,6 +543,7 @@ impl Gateway {
                     )
                     .await?;
                 self.hub.profile.backup().await;
+                crate::agents::update(&self.hub);
                 self.hub.jobs.apply(server, &Value::Null, false).await?;
                 Ok(CallToolResponse::Complete(CallToolResult::structured(
                     json!({"server":server,"status":"removed","directory":self.inventory(Inventory::Directory)}),
@@ -564,7 +575,9 @@ impl Gateway {
                 json!({"server":server,"status":status,"enabled":false}),
             )));
         }
-        let tools = if started {
+        // Creation returns before MCPHub publishes the runtime entry. Let live
+        // verification handle the initial connection and any startup retry.
+        let tools = if started && status != "added" {
             catalog::reload(&self.hub, self.session, server).await?
         } else {
             catalog::verify_change(&self.hub, self.session, server, status).await?
