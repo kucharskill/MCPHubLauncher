@@ -78,7 +78,7 @@ Choose an existing UTF-8 Markdown file and call `agent_install({"path":"C:/Work/
 
 The launcher lists enabled integrations in the same usage order as `get_tools({})`. Examples use the top integration and its highest-ranked cached tool. Replace placeholder argument values using the input schema. If the catalog is missing, the launcher gives general instructions without starting the integration.
 
-The launcher checks the section on startup, after registration changes and every minute to pick up ranking and catalog changes. It writes only when the text changes. Keep your own instructions outside `<!-- MCPHUB_START -->` and `<!-- MCPHUB_END -->`. Ambiguous markers prevent an update. Missing files stay registered and are skipped until they return. To stop updates, remove the path from `agentFiles` in the profile's `agents.json` before deleting the section.
+The launcher refreshes the section only when it starts, when you run `agent_install`, or when you add, edit or remove an integration. It uses the current rankings at each refresh and writes only when the text changes. Keep your own instructions outside `<!-- MCPHUB_START -->` and `<!-- MCPHUB_END -->`. Ambiguous markers prevent an update. Missing files stay registered and are checked again at the next refresh. To stop updates, remove the path from `agentFiles` in the profile's `agents.json` before deleting the section.
 
 ## Start a local HTTP server on Windows
 

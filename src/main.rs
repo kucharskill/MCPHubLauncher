@@ -136,7 +136,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _update = update::start();
     diagnostics::start(&hub.profile.dir);
     hub.usage.start();
-    agents::start(&hub);
+    agents::update(&hub);
     hub.profile.backup().await;
     if let Err(error) = hub.jobs.all(&hub.profile).await {
         diagnostics::record(serde_json::json!({"event":"startup.failed","error":error}));

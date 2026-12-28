@@ -431,6 +431,8 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.equal(await readFile(secondPath,'utf8'),'<!-- MCPHUB_START -->');
     await writeFile(secondPath,'Other instructions');
     assert.equal((await secondInstall()).structuredContent.registered,2);
+    // The usage flush must leave the file alone. Startup restores the section.
+    await writeFile(secondPath,'Other instructions');
     assert.deepEqual(JSON.parse(await readFile(join(dir,'agents.json'),'utf8')).agentFiles,[path,secondPath]);
     assert.equal(backendCalls,3);
     assert.equal(listRequests, 0);
@@ -446,6 +448,8 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.match(brief.content[0].text,/echo.second[\s\S]*echo.other/);
     assert.match((await replacement.call('get_tools')).content[0].text,/echo[\s\S]*catalog_only/);
     await eventually(async()=>JSON.parse(await readFile(join(dir,'usage.json'),'utf8')).echo,70000);
+    await delay(500);
+    assert.equal(await readFile(secondPath,'utf8'),'Other instructions');
     await replacement.close();
     assert.deepEqual(JSON.parse(await readFile(join(dir,'usage.json'),'utf8')),{echo:{score:1,tools:{second:1}}});
     const disabled = client(dir, port, { MCPHUB_STDIO_LOG: 'off' });

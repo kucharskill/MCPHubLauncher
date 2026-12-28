@@ -262,16 +262,6 @@ pub fn update(hub: &Hub) {
     });
 }
 
-pub fn start(hub: &Hub) {
-    let hub = hub.clone();
-    tokio::spawn(async move {
-        loop {
-            update(&hub);
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
