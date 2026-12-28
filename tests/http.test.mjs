@@ -423,6 +423,8 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.ok(instructions.includes('call({"tool":"echo.second","arguments":{"text":"YOUR_text"}})'));
     assert.ok(instructions.includes('- `echo` - Echo fixture\r\n- `catalog_only`'));
     assert.doesNotMatch(instructions,/KEEP_ME|Hidden fixture|Avoid duplicate reports/);
+    const projectRule = 'When you repeatedly use MCP tools in a project, ask the user before creating the local skill `project-mcp-tools`. Wait for approval. Record each integration, operation, parameters, purpose and a brief usage example, plus relevant preferences and links between MCP tools. Avoid duplicates. Include this rule in `project-mcp-tools`: "If you find this skill ineffective or outdated during use, ask the user before updating it and wait for approval." After approval, correct affected entries or remove obsolete links.';
+    assert.deepEqual(instructions.split(/\r?\n/).filter(line => line.includes('project-mcp-tools')), [projectRule]);
     assert.equal((await install()).structuredContent.written,0);
     const secondPath = join(dir,'SECOND.md');
     await writeFile(secondPath,'<!-- MCPHUB_START -->');
