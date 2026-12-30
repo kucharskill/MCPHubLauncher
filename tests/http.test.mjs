@@ -419,6 +419,15 @@ test('local discovery, background refresh and bounded catalog retries', async ()
     assert.ok(instructions.includes('call({"tool":"echo.second","arguments":{"text":"YOUR_text"}})'));
     assert.ok(instructions.includes('- `echo` - Echo fixture\r\n- `catalog_only`'));
     assert.doesNotMatch(instructions,/KEEP_ME|Hidden fixture|Avoid duplicate reports/);
+    assert.doesNotMatch(instructions, /maintainer|asynchronous report/i);
+    assert.ok(instructions.includes([
+      '### Managing MCP integrations', '',
+      '- When asked to install, add, edit, update or remove an MCP integration, first check the available MCP Hub management capabilities.',
+      '- Ask the user whether to use MCP Hub as the preferred integration manager. Wait for approval before making changes.', '',
+      '### Troubleshooting', '',
+      'If authentication is required, ask the user to sign in. If the catalog is temporarily unavailable, inform the user and retry later. Never automatically repeat an operation whose outcome is unknown.',
+      '<!-- MCPHUB_END -->',
+    ].join('\r\n')));
     const projectRule = 'After successful, useful MCP tool use, MUST ask to add it to `project-mcp-tools` if missing. Use concise bullets: integration, operation, parameters, scope and a real example or usage conditions. Include in the skill: "Propose updating or removing unavailable, unused, outdated or conflicting entries." Always await approval before changes.';
     assert.deepEqual(instructions.split(/\r?\n/).filter(line => line.includes('project-mcp-tools')), [projectRule]);
     assert.equal((await install()).structuredContent.written,0);

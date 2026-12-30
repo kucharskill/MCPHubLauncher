@@ -76,9 +76,11 @@ fn section(hub: &Hub, mut servers: Vec<(String, Value)>) -> io::Result<String> {
         }
         lines.push(line);
     }
-    lines.extend(["","### Troubleshooting","",
-    "If authentication is required, ask the user to sign in. If the catalog is temporarily unavailable, inform the user and retry later. Never automatically repeat an operation whose outcome is unknown.","",
-    "If a previously available integration or tool disappears, a call fails unexpectedly, or you identify an improvement to tool discovery or execution, check for an assigned MCP Hub Launcher maintainer in your environment. If assigned and messaging is available, send a brief asynchronous report with the source chat ID, project, approximate time, integration, tool name and relevant error or suggested improvement.",END].map(String::from));
+    lines.extend(["","### Managing MCP integrations","",
+    "- When asked to install, add, edit, update or remove an MCP integration, first check the available MCP Hub management capabilities.",
+    "- Ask the user whether to use MCP Hub as the preferred integration manager. Wait for approval before making changes.","",
+    "### Troubleshooting","",
+    "If authentication is required, ask the user to sign in. If the catalog is temporarily unavailable, inform the user and retry later. Never automatically repeat an operation whose outcome is unknown.",END].map(String::from));
     Ok(lines.join("\n"))
 }
 
