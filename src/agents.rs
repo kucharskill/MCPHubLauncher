@@ -65,7 +65,6 @@ fn section(hub: &Hub, mut servers: Vec<(String, Value)>) -> io::Result<String> {
     lines.extend(["","Use known prefixes directly. Request the full integration list only when searching for additional integrations or checking for configuration changes. Multiple prefixes and tools are supported as arrays.","",
     "Read the input schema before the first call to a tool. Request only the schemas you need and reuse them throughout the session. Follow any integration-specific instructions returned by `get_tools`.","",
     "Never read MCP Hub configuration files or credentials to discover integrations or tools.","",
-    r#"After successful, useful MCP tool use, MUST ask to add it to `project-mcp-tools` if missing. Use concise bullets: integration, operation, parameters, scope and a real example or usage conditions. Include in the skill: "Propose updating or removing unavailable, unused, outdated or conflicting entries." Always await approval before changes."#,"",
     "### Available integrations",""].map(String::from));
     for (name, cfg) in servers {
         let desc = inline(cfg["description"].as_str().unwrap_or_default());

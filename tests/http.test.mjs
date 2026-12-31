@@ -428,8 +428,7 @@ test('local discovery, background refresh and bounded catalog retries', async ()
       'If authentication is required, ask the user to sign in. If the catalog is temporarily unavailable, inform the user and retry later. Never automatically repeat an operation whose outcome is unknown.',
       '<!-- MCPHUB_END -->',
     ].join('\r\n')));
-    const projectRule = 'After successful, useful MCP tool use, MUST ask to add it to `project-mcp-tools` if missing. Use concise bullets: integration, operation, parameters, scope and a real example or usage conditions. Include in the skill: "Propose updating or removing unavailable, unused, outdated or conflicting entries." Always await approval before changes.';
-    assert.deepEqual(instructions.split(/\r?\n/).filter(line => line.includes('project-mcp-tools')), [projectRule]);
+    assert.doesNotMatch(instructions, /project-mcp-tools|After successful, useful MCP tool use/);
     assert.equal((await install()).structuredContent.written,0);
     const secondPath = join(dir,'SECOND.md');
     await writeFile(secondPath,'<!-- MCPHUB_START -->');
